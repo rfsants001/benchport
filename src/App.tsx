@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Play, Square, RotateCw, FolderPlus, Terminal as TerminalIcon } from "lucide-react";
-import { detectCommands, restartRun, startRun, stopRun, type CommandOption } from "./api";
+import { Play, Square, RotateCw, FolderPlus, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import {
+  addProject,
+  detectCommands,
+  listProjects,
+  removeProject,
+  restartRun,
+  startRun,
+  stopRun,
+  type CommandOption,
+  type Project,
+} from "./api";
 import { TerminalView } from "./components/TerminalView";
-
-interface Project {
-  path: string;
-  name: string;
-}
 
 interface ActiveRun {
   runId: string;
@@ -30,20 +35,38 @@ export function App() {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
+  // Load the persisted catalog on startup (P20 continuity).
+  useEffect(() => {
+    listProjects()
+      .then(setProjects)
+      .catch(() => {});
+  }, []);
+
   async function addFolder() {
     const picked = await open({ directory: true, multiple: false, title: "Add project folder" });
     if (typeof picked !== "string") return;
+    if (projects.some((x) => x.local_ref === picked)) return;
     const name = picked.split(/[\\/]/).filter(Boolean).pop() || picked;
-    const project: Project = { path: picked, name };
-    setProjects((p) => (p.some((x) => x.path === picked) ? p : [...p, project]));
+    const project = await addProject(picked, name);
+    setProjects((p) => [...p, project]);
     await selectProject(project);
   }
 
   async function selectProject(project: Project) {
     setSelected(project);
-    const cmds = await detectCommands(project.path);
+    const cmds = await detectCommands(project.local_ref);
     setCommands(cmds);
     setChosen(cmds[0]?.label ?? "");
+  }
+
+  async function remove(project: Project, e: React.MouseEvent) {
+    e.stopPropagation();
+    await removeProject(project.id);
+    setProjects((p) => p.filter((x) => x.id !== project.id));
+    if (selected?.id === project.id) {
+      setSelected(null);
+      setCommands([]);
+    }
   }
 
   async function start() {
@@ -53,7 +76,7 @@ export function App() {
     const runId = await startRun({
       command: cmd.command,
       args: cmd.args,
-      cwd: selected.path,
+      cwd: selected.local_ref,
       rows: 24,
       cols: 80,
     });
@@ -90,12 +113,22 @@ export function App() {
           <ul className="list">
             {projects.map((p) => (
               <li
-                key={p.path}
-                className={selected?.path === p.path ? "selected" : ""}
+                key={p.id}
+                className={selected?.id === p.id ? "selected" : ""}
                 onClick={() => selectProject(p)}
-                title={p.path}
+                title={p.local_ref}
               >
-                {p.name}
+                <span className="row" style={{ justifyContent: "space-between" }}>
+                  <span>{p.name}</span>
+                  <button
+                    className="icon-only"
+                    onClick={(e) => remove(p, e)}
+                    title={`Remove ${p.name} from the catalog`}
+                    aria-label={`Remove ${p.name} from the catalog`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </span>
               </li>
             ))}
           </ul>

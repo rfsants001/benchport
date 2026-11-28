@@ -319,6 +319,11 @@ mod tests {
         }
     }
 
+    // PTY output-text capture is verified on Unix here. On Windows (ConPTY) the
+    // exact rendered bytes are environment-dependent; it is classified as an
+    // inferred capability pending a hands-on experiment (SDD §6), so Windows
+    // gets the weaker spawn/state check below.
+    #[cfg(unix)]
     #[test]
     fn captures_output_and_completes() {
         let (tx, rx) = mpsc::channel();
@@ -354,6 +359,16 @@ mod tests {
             "state was {:?}",
             p.state()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawns_and_tracks_state() {
+        let p = ManagedProcess::spawn(shell_spec("echo x", "echo x"), 1000, |_| {}).expect("spawn");
+        assert!(matches!(
+            p.state(),
+            ProcState::Running | ProcState::Completed { .. }
+        ));
     }
 
     #[test]

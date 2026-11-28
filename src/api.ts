@@ -35,6 +35,45 @@ export function locateProject(id: string, newRef: string): Promise<void> {
   return invoke("locate_project", { id, newRef });
 }
 
+export interface RunProfile {
+  id: string;
+  project_id: string;
+  name: string;
+  revision: number;
+  dir: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  steps: unknown[];
+}
+
+/** List a project's saved run profiles. */
+export function listProfiles(projectId: string): Promise<RunProfile[]> {
+  return invoke("list_profiles", { projectId });
+}
+
+/** Save a named run profile for a project. */
+export function saveProfile(args: {
+  projectId: string;
+  name: string;
+  dir: string;
+  command: string;
+  args: string[];
+}): Promise<RunProfile> {
+  return invoke("save_profile", {
+    projectId: args.projectId,
+    name: args.name,
+    dir: args.dir,
+    command: args.command,
+    args: args.args,
+  });
+}
+
+/** Delete a saved run profile. */
+export function deleteProfile(id: string): Promise<void> {
+  return invoke("delete_profile", { id });
+}
+
 export interface OutputEvent {
   seq: number;
   combined: boolean;

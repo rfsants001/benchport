@@ -1,0 +1,102 @@
+//! Domain entities (see docs/v1/04-dominio-contratos.md and SDD §3).
+//!
+//! Field names are conceptual; the invariants matter more than the exact
+//! representation. Only a [`Dependency`] imposes waiting — group membership and
+//! session inclusion express organization and intent, not ordering.
+
+use crate::id::Id;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// How a project's origin was registered (P01).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginKind {
+    /// A project folder on disk.
+    Folder,
+    /// An installed application resolved by the OS.
+    InstalledApp,
+    /// A portable executable pointed at directly.
+    Portable,
+}
+
+/// A catalog entry. Identity survives renames and folder moves (T01).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub id: Id,
+    pub origin_kind: OriginKind,
+    /// Local path or app/executable reference. Repaired via `Locate folder`
+    /// without changing `id`.
+    pub local_ref: String,
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+/// A way to run a project. A project may have several profiles (Develop, Test,
+/// Preview build) in the same folder (P04).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunProfile {
+    pub id: Id,
+    pub project_id: Id,
+    /// Monotonic revision; the launched attempt keeps the revision it used.
+    pub revision: u32,
+    /// Working directory resolved on the host.
+    pub dir: String,
+    /// Executable or command.
+    pub command: String,
+    pub args: Vec<String>,
+    /// Environment overrides for this profile (values may be marked secret and
+    /// are redacted in snapshots/comparisons — see SDD §7).
+    pub env: BTreeMap<String, String>,
+    /// Ordered preparation/build/start steps.
+    pub steps: Vec<Step>,
+}
+
+/// When a step runs (P05).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepCondition {
+    /// Every run.
+    Always,
+    /// Only the first time this profile runs.
+    FirstRun,
+    /// When a watched file or lockfile changed.
+    FileChanged,
+    /// Only if the previous step succeeded.
+    PreviousSucceeded,
+}
+
+/// A single step with stable id, position and whether it is required (P05).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub id: Id,
+    pub position: u32,
+    pub command: String,
+    pub condition: StepCondition,
+    pub required: bool,
+}
+
+/// A consumer→provider edge: the provider must satisfy `condition` first (P08).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Dependency {
+    pub consumer_profile: Id,
+    pub provider_profile: Id,
+    /// e.g. health check, port open, successful exit.
+    pub condition: String,
+}
+
+impl Project {
+    pub fn new(
+        origin_kind: OriginKind,
+        local_ref: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Project {
+            id: Id::new(),
+            origin_kind,
+            local_ref: local_ref.into(),
+            name: name.into(),
+            icon: None,
+        }
+    }
+}

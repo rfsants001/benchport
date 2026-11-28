@@ -6,14 +6,14 @@
 //! project's identity. Output retention (the append-only spool) is deliberately
 //! a separate concern and not stored here.
 
-use crate::domain::{OriginKind, Project, RunProfile};
+use crate::domain::{Group, OriginKind, Project, RunProfile};
 use crate::id::Id;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +101,18 @@ impl Store {
                  args_json  TEXT NOT NULL,
                  env_json   TEXT NOT NULL,
                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+             );
+             CREATE TABLE IF NOT EXISTS groups (
+                 id    TEXT PRIMARY KEY,
+                 name  TEXT NOT NULL,
+                 color TEXT
+             );
+             CREATE TABLE IF NOT EXISTS memberships (
+                 project_id TEXT NOT NULL,
+                 group_id   TEXT NOT NULL,
+                 PRIMARY KEY (project_id, group_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(group_id)   REFERENCES groups(id)   ON DELETE CASCADE
              );
              COMMIT;",
         )?;
@@ -251,6 +263,78 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Insert or update a group (P03).
+    pub fn upsert_group(&self, g: &Group) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO groups(id, name, color) VALUES(?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color",
+            params![g.id.as_str(), g.name, g.color],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<Group>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT id, name, color FROM groups ORDER BY name")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Group {
+                id: Id::from_string(row.get::<_, String>(0)?),
+                name: row.get(1)?,
+                color: row.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Delete a group. Projects and their state are untouched; only the
+    /// association rows are removed via cascade (P03: deleting a group keeps
+    /// its projects).
+    pub fn delete_group(&self, id: &Id) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM groups WHERE id = ?1", params![id.as_str()])?;
+        Ok(())
+    }
+
+    /// Add a project to a group. The association is unique (A03); adding twice
+    /// is a safe no-op.
+    pub fn assign_to_group(&self, project_id: &Id, group_id: &Id) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO memberships(project_id, group_id) VALUES(?1, ?2)
+             ON CONFLICT(project_id, group_id) DO NOTHING",
+            params![project_id.as_str(), group_id.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_from_group(&self, project_id: &Id, group_id: &Id) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM memberships WHERE project_id = ?1 AND group_id = ?2",
+            params![project_id.as_str(), group_id.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// The ids of a project's groups.
+    pub fn groups_of_project(&self, project_id: &Id) -> Result<Vec<Id>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT group_id FROM memberships WHERE project_id = ?1")?;
+        let rows = stmt.query_map(params![project_id.as_str()], |row| {
+            Ok(Id::from_string(row.get::<_, String>(0)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -394,5 +478,46 @@ mod tests {
             0,
             "profiles are removed with their project"
         );
+    }
+
+    #[test]
+    fn membership_is_unique_and_many_to_many() {
+        let store = Store::open_in_memory().unwrap();
+        let p = sample();
+        store.upsert_project(&p).unwrap();
+        let g1 = Group::new("Aurora Store", Some("#903d24".into()));
+        let g2 = Group::new("Tools", None);
+        store.upsert_group(&g1).unwrap();
+        store.upsert_group(&g2).unwrap();
+
+        store.assign_to_group(&p.id, &g1.id).unwrap();
+        store.assign_to_group(&p.id, &g1.id).unwrap(); // duplicate is a no-op
+        store.assign_to_group(&p.id, &g2.id).unwrap();
+
+        let mut groups = store.groups_of_project(&p.id).unwrap();
+        groups.sort();
+        let mut expected = vec![g1.id.clone(), g2.id.clone()];
+        expected.sort();
+        assert_eq!(groups, expected, "a project can be in two groups, uniquely");
+    }
+
+    #[test]
+    fn deleting_a_group_keeps_its_projects() {
+        let store = Store::open_in_memory().unwrap();
+        let p = sample();
+        store.upsert_project(&p).unwrap();
+        let g = Group::new("Aurora Store", None);
+        store.upsert_group(&g).unwrap();
+        store.assign_to_group(&p.id, &g.id).unwrap();
+
+        store.delete_group(&g.id).unwrap();
+
+        assert_eq!(store.list_groups().unwrap().len(), 0);
+        assert_eq!(
+            store.list_projects().unwrap().len(),
+            1,
+            "deleting a group must preserve its projects (A03)"
+        );
+        assert_eq!(store.groups_of_project(&p.id).unwrap().len(), 0);
     }
 }

@@ -74,6 +74,37 @@ export function deleteProfile(id: string): Promise<void> {
   return invoke("delete_profile", { id });
 }
 
+export interface Group {
+  id: string;
+  name: string;
+  color: string | null;
+}
+
+export function listGroups(): Promise<Group[]> {
+  return invoke("list_groups");
+}
+
+export function createGroup(name: string, color: string | null): Promise<Group> {
+  return invoke("create_group", { name, color });
+}
+
+export function deleteGroup(id: string): Promise<void> {
+  return invoke("delete_group", { id });
+}
+
+export function assignProjectToGroup(projectId: string, groupId: string): Promise<void> {
+  return invoke("assign_project_to_group", { projectId, groupId });
+}
+
+export function removeProjectFromGroup(projectId: string, groupId: string): Promise<void> {
+  return invoke("remove_project_from_group", { projectId, groupId });
+}
+
+/** The group ids a project belongs to. */
+export function projectGroups(projectId: string): Promise<string[]> {
+  return invoke("project_groups", { projectId });
+}
+
 export interface OutputEvent {
   seq: number;
   combined: boolean;

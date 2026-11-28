@@ -6,7 +6,7 @@
 
 use benchport_core::process::SpawnSpec;
 use benchport_core::{
-    Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Store, Supervisor,
+    Group, Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Store, Supervisor,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -230,6 +230,72 @@ fn delete_profile(state: tauri::State<'_, AppState>, id: String) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
+/// List all groups (P03).
+#[tauri::command]
+fn list_groups(state: tauri::State<'_, AppState>) -> Result<Vec<Group>, String> {
+    state.store.list_groups().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_group(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    color: Option<String>,
+) -> Result<Group, String> {
+    let group = Group::new(name, color);
+    state
+        .store
+        .upsert_group(&group)
+        .map_err(|e| e.to_string())?;
+    Ok(group)
+}
+
+/// Delete a group; its projects and their state are preserved (A03).
+#[tauri::command]
+fn delete_group(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .store
+        .delete_group(&Id::from_string(id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn assign_project_to_group(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    group_id: String,
+) -> Result<(), String> {
+    state
+        .store
+        .assign_to_group(&Id::from_string(project_id), &Id::from_string(group_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_project_from_group(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    group_id: String,
+) -> Result<(), String> {
+    state
+        .store
+        .remove_from_group(&Id::from_string(project_id), &Id::from_string(group_id))
+        .map_err(|e| e.to_string())
+}
+
+/// The group ids a project belongs to (P03).
+#[tauri::command]
+fn project_groups(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<String>, String> {
+    state
+        .store
+        .groups_of_project(&Id::from_string(project_id))
+        .map(|ids| ids.into_iter().map(|i| i.to_string()).collect())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -279,6 +345,12 @@ pub fn run() {
             list_profiles,
             save_profile,
             delete_profile,
+            list_groups,
+            create_group,
+            delete_group,
+            assign_project_to_group,
+            remove_project_from_group,
+            project_groups,
         ])
         .run(tauri::generate_context!())
         .expect("error while running benchport");

@@ -15,7 +15,7 @@ pub mod supervisor;
 
 pub use compat::CompatKey;
 pub use domain::OriginKind;
-pub use domain::{Dependency, Project, RunProfile, Step, StepCondition};
+pub use domain::{Dependency, Group, Project, RunProfile, Step, StepCondition};
 pub use id::Id;
 pub use persistence::{Store, StoreError};
 pub use planner::{build_plan, PlanError, PlanStep, StepAction};

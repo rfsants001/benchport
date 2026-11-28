@@ -3,16 +3,23 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Play, Square, RotateCw, FolderPlus, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import {
   addProject,
+  assignProjectToGroup,
+  createGroup,
+  deleteGroup,
   deleteProfile,
   detectCommands,
+  listGroups,
   listProfiles,
   listProjects,
+  projectGroups,
   removeProject,
+  removeProjectFromGroup,
   restartRun,
   saveProfile,
   startRun,
   stopRun,
   type CommandOption,
+  type Group,
   type Project,
   type RunProfile,
 } from "./api";
@@ -35,17 +42,65 @@ export function App() {
   const [chosen, setChosen] = useState<string>("");
   const [profiles, setProfiles] = useState<RunProfile[]>([]);
   const [run, setRun] = useState<ActiveRun | null>(null);
+  const [query, setQuery] = useState("");
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const [membership, setMembership] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  // Load the persisted catalog on startup (P20 continuity).
+  // Load the persisted catalog + groups on startup (P20 continuity, P03).
   useEffect(() => {
-    listProjects()
-      .then(setProjects)
-      .catch(() => {});
+    void loadCatalog();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function loadCatalog() {
+    const [projs, grps] = await Promise.all([listProjects(), listGroups()]);
+    setProjects(projs);
+    setGroups(grps);
+    const entries = await Promise.all(
+      projs.map(async (p) => [p.id, await projectGroups(p.id)] as const),
+    );
+    setMembership(Object.fromEntries(entries));
+  }
+
+  async function refreshMembership(projectId: string) {
+    const ids = await projectGroups(projectId);
+    setMembership((m) => ({ ...m, [projectId]: ids }));
+  }
+
+  async function newGroup() {
+    const name = window.prompt("Group name");
+    if (!name) return;
+    await createGroup(name, null);
+    setGroups(await listGroups());
+  }
+
+  async function dropGroup(group: Group, e: React.MouseEvent) {
+    e.stopPropagation();
+    await deleteGroup(group.id);
+    if (groupFilter === group.id) setGroupFilter(null);
+    await loadCatalog();
+  }
+
+  async function toggleMembership(project: Project, group: Group) {
+    const inGroup = membership[project.id]?.includes(group.id);
+    if (inGroup) {
+      await removeProjectFromGroup(project.id, group.id);
+    } else {
+      await assignProjectToGroup(project.id, group.id);
+    }
+    await refreshMembership(project.id);
+  }
+
+  const visibleProjects = projects.filter((p) => {
+    const matchesQuery = p.name.toLowerCase().includes(query.toLowerCase());
+    const matchesGroup = groupFilter === null || (membership[p.id]?.includes(groupFilter) ?? false);
+    return matchesQuery && matchesGroup;
+  });
 
   async function addFolder() {
     const picked = await open({ directory: true, multiple: false, title: "Add project folder" });
@@ -54,6 +109,7 @@ export function App() {
     const name = picked.split(/[\\/]/).filter(Boolean).pop() || picked;
     const project = await addProject(picked, name);
     setProjects((p) => [...p, project]);
+    setMembership((m) => ({ ...m, [project.id]: [] }));
     await selectProject(project);
   }
 
@@ -154,12 +210,62 @@ export function App() {
           <FolderPlus size={16} /> Add project folder
         </button>
 
-        <h3 style={{ margin: "16px 0 8px" }}>Projects</h3>
+        <div className="row" style={{ margin: "16px 0 8px", justifyContent: "space-between" }}>
+          <h3 style={{ margin: 0 }}>Projects</h3>
+          <button className="icon-only" onClick={newGroup} title="New group">
+            + Group
+          </button>
+        </div>
+
+        {projects.length > 0 && (
+          <input
+            type="search"
+            placeholder="Search projects…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ width: "100%", marginBottom: 8 }}
+            aria-label="Search projects"
+          />
+        )}
+
+        {groups.length > 0 && (
+          <div className="row" style={{ flexWrap: "wrap", marginBottom: 8 }}>
+            <button
+              className={groupFilter === null ? "primary" : "icon-only"}
+              onClick={() => setGroupFilter(null)}
+            >
+              All
+            </button>
+            {groups.map((g) => (
+              <button
+                key={g.id}
+                className={groupFilter === g.id ? "primary" : "icon-only"}
+                onClick={() => setGroupFilter(g.id)}
+                title={`Filter by ${g.name}`}
+                style={g.color ? { borderColor: g.color } : undefined}
+              >
+                {g.name}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => dropGroup(g, e)}
+                  title={`Delete group ${g.name}`}
+                  style={{ marginLeft: 4, opacity: 0.6 }}
+                >
+                  ×
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {projects.length === 0 ? (
           <p className="muted">No projects yet. Add a folder to begin.</p>
+        ) : visibleProjects.length === 0 ? (
+          <p className="muted">No projects match the current search or group.</p>
         ) : (
           <ul className="list">
-            {projects.map((p) => (
+            {visibleProjects.map((p) => (
               <li
                 key={p.id}
                 className={selected?.id === p.id ? "selected" : ""}
@@ -180,6 +286,26 @@ export function App() {
               </li>
             ))}
           </ul>
+        )}
+
+        {selected && groups.length > 0 && (
+          <>
+            <h3 style={{ margin: "16px 0 8px" }}>Groups of {selected.name}</h3>
+            <ul className="list">
+              {groups.map((g) => (
+                <li key={g.id}>
+                  <label className="row" style={{ cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={membership[selected.id]?.includes(g.id) ?? false}
+                      onChange={() => toggleMembership(selected, g)}
+                    />
+                    {g.name}
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
 
         {selected && profiles.length > 0 && (

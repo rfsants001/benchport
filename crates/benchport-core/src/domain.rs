@@ -32,6 +32,26 @@ pub struct Project {
     pub icon: Option<String>,
 }
 
+/// A group organizes the library (P03). Membership is many-to-many and does not
+/// affect a project's state — the same project in two groups has one state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Group {
+    pub id: Id,
+    pub name: String,
+    /// Optional accent color for the group (hex).
+    pub color: Option<String>,
+}
+
+impl Group {
+    pub fn new(name: impl Into<String>, color: Option<String>) -> Self {
+        Group {
+            id: Id::new(),
+            name: name.into(),
+            color,
+        }
+    }
+}
+
 /// A way to run a project. A project may have several profiles (Develop, Test,
 /// Preview build) in the same folder (P04).
 #[derive(Clone, Debug, Serialize, Deserialize)]

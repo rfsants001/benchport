@@ -54,7 +54,8 @@ yet built or not yet validated (needs that OS, a real VPN provider, or a phone).
 | Dependency ordering + cycle rejection (P08) | ✅ | Linux/Win/macOS | n/a (core) | planner unit tests |
 | Shared-service reuse across sessions (P08/P09) | ✅ (core) | Linux/Win/macOS | pending GUI | compatibility-key tests |
 | Paper / Carbon themes (P19) | ✅ | — | pending GUI launch | |
-| Library, groups, saved views (P03) | pending | — | — | P2 |
+| Search + groups + membership (P03) | ✅ | Linux/Win/macOS | pending GUI launch | search by name, create/delete groups, filter + toggle membership; subgroups/saved views pending |
+| Named run profiles per project (P04) | ✅ | Linux/Win/macOS | pending GUI launch | save/list/start/delete; profile steps (P05) pending |
 | Steps / build / readiness / ports (P05–P07) | partial (core) | — | — | P2 |
 | Per-process CPU/RAM metrics (P06/P12) | pending | — | — | P2 |
 | Catalog persistence across restart (P01/P20) | ✅ | Linux/Win/macOS | pending GUI launch | SQLite, schema-versioned; registered projects survive restart |

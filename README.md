@@ -155,6 +155,8 @@ benchport/
 
 - [Software Design Document](docs/v1/SDD.md) — architecture, domain, per-OS
   matrix, security, verification, D01–D10 decisions.
+- [Functional / E2E review guide](docs/v1/FUNCTIONAL-REVIEW.md) — how to launch
+  the app and drive every implemented flow end to end (FR-01…FR-22).
 - [Design system](docs/v1/09-design-system.md) — components, icons, themes, ASCII intro.
 - [Requirements package](docs/v1/README.md) — BRD, PRD, TRD, domain contracts,
   UX inventory, acceptance matrix, decisions.

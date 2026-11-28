@@ -1,0 +1,35 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# Tauri build output
+src-tauri/target/
+src-tauri/gen/
+
+# Local data / databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+benchport-data/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
+
+# Env
+.env
+.env.*
+!.env.example

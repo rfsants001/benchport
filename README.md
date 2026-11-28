@@ -57,7 +57,7 @@ yet built or not yet validated (needs that OS, a real VPN provider, or a phone).
 | Search + groups + membership (P03) | ✅ | Linux/Win/macOS | pending GUI launch | search by name, create/delete groups, filter + toggle membership; subgroups/saved views pending |
 | Named run profiles per project (P04) | ✅ | Linux/Win/macOS | pending GUI launch | save/list/start/delete; profile steps (P05) pending |
 | Steps / build / readiness / ports (P05–P07) | partial (core) | — | — | P2 |
-| Per-process CPU/RAM metrics (P06/P12) | pending | — | — | P2 |
+| Per-process CPU/RAM metrics (P06/P12) | ✅ | Linux/Win/macOS | pending GUI launch | live tree CPU/RAM/PID, ~1s; missing≠zero. CPU base/period doc + restart isolation pending |
 | Catalog persistence across restart (P01/P20) | ✅ | Linux/Win/macOS | pending GUI launch | SQLite, schema-versioned; registered projects survive restart |
 | History & recovery, output spool (P13/P20) | partial | — | — | catalog done; run history + spool are follow-ups |
 | Tray / native app launch (P10) | pending | — | — | P2 |

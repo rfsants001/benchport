@@ -8,6 +8,7 @@ description = "Headless core for Benchport: catalog, planner, supervisor and pro
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 portable-pty = "0.9"

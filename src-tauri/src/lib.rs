@@ -5,7 +5,9 @@
 //! ownership, PTY handling and lifecycle live in the core crate.
 
 use benchport_core::process::SpawnSpec;
-use benchport_core::{Id, OriginKind, OutputEvent, ProcState, Project, Store, Supervisor};
+use benchport_core::{
+    Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Store, Supervisor,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -190,6 +192,44 @@ fn locate_project(
         .map_err(|e| e.to_string())
 }
 
+/// List a project's saved run profiles (P04).
+#[tauri::command]
+fn list_profiles(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<RunProfile>, String> {
+    state
+        .store
+        .list_profiles(&Id::from_string(project_id))
+        .map_err(|e| e.to_string())
+}
+
+/// Save a run profile so a project remembers a named command (P04).
+#[tauri::command]
+fn save_profile(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    name: String,
+    dir: String,
+    command: String,
+    args: Vec<String>,
+) -> Result<RunProfile, String> {
+    let profile = RunProfile::new(Id::from_string(project_id), name, dir, command, args);
+    state
+        .store
+        .upsert_profile(&profile)
+        .map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+fn delete_profile(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .store
+        .delete_profile(&Id::from_string(id))
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -236,6 +276,9 @@ pub fn run() {
             add_project,
             remove_project,
             locate_project,
+            list_profiles,
+            save_profile,
+            delete_profile,
         ])
         .run(tauri::generate_context!())
         .expect("error while running benchport");

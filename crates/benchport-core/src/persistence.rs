@@ -6,13 +6,14 @@
 //! project's identity. Output retention (the append-only spool) is deliberately
 //! a separate concern and not stored here.
 
-use crate::domain::{OriginKind, Project};
+use crate::domain::{OriginKind, Project, RunProfile};
 use crate::id::Id;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +55,7 @@ impl Store {
     /// Open (creating if needed) a database at `path` and run migrations.
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
             conn: Mutex::new(conn),
         };
@@ -64,6 +66,7 @@ impl Store {
     /// An in-memory store for tests.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
             conn: Mutex::new(conn),
         };
@@ -87,6 +90,17 @@ impl Store {
                  local_ref   TEXT NOT NULL,
                  name        TEXT NOT NULL,
                  icon        TEXT
+             );
+             CREATE TABLE IF NOT EXISTS run_profiles (
+                 id         TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 name       TEXT NOT NULL,
+                 revision   INTEGER NOT NULL,
+                 dir        TEXT NOT NULL,
+                 command    TEXT NOT NULL,
+                 args_json  TEXT NOT NULL,
+                 env_json   TEXT NOT NULL,
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
              );
              COMMIT;",
         )?;
@@ -167,6 +181,73 @@ impl Store {
         conn.execute(
             "UPDATE projects SET local_ref = ?2 WHERE id = ?1",
             params![id.as_str(), new_ref],
+        )?;
+        Ok(())
+    }
+
+    /// Insert or update a run profile keyed by its stable id (P04). Args and the
+    /// environment map are stored as JSON. Steps are not persisted yet.
+    pub fn upsert_profile(&self, p: &RunProfile) -> Result<()> {
+        let args_json =
+            serde_json::to_string(&p.args).map_err(|e| StoreError::Db(e.to_string()))?;
+        let env_json = serde_json::to_string(&p.env).map_err(|e| StoreError::Db(e.to_string()))?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO run_profiles(id, project_id, name, revision, dir, command, args_json, env_json)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name, revision = excluded.revision, dir = excluded.dir,
+                 command = excluded.command, args_json = excluded.args_json, env_json = excluded.env_json",
+            params![
+                p.id.as_str(),
+                p.project_id.as_str(),
+                p.name,
+                p.revision,
+                p.dir,
+                p.command,
+                args_json,
+                env_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List the profiles of a project, ordered by name (P04).
+    pub fn list_profiles(&self, project_id: &Id) -> Result<Vec<RunProfile>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, name, revision, dir, command, args_json, env_json
+             FROM run_profiles WHERE project_id = ?1 ORDER BY name",
+        )?;
+        let rows = stmt.query_map(params![project_id.as_str()], |row| {
+            let args_json: String = row.get(6)?;
+            let env_json: String = row.get(7)?;
+            let args: Vec<String> = serde_json::from_str(&args_json).unwrap_or_default();
+            let env: BTreeMap<String, String> = serde_json::from_str(&env_json).unwrap_or_default();
+            Ok(RunProfile {
+                id: Id::from_string(row.get::<_, String>(0)?),
+                project_id: Id::from_string(row.get::<_, String>(1)?),
+                name: row.get(2)?,
+                revision: row.get(3)?,
+                dir: row.get(4)?,
+                command: row.get(5)?,
+                args,
+                env,
+                steps: Vec::new(),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_profile(&self, id: &Id) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM run_profiles WHERE id = ?1",
+            params![id.as_str()],
         )?;
         Ok(())
     }
@@ -258,5 +339,60 @@ mod tests {
         let listed = store.list_projects().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, b.id);
+    }
+
+    #[test]
+    fn profiles_roundtrip_args_and_env() {
+        let store = Store::open_in_memory().unwrap();
+        let p = sample();
+        store.upsert_project(&p).unwrap();
+        let mut prof = RunProfile::new(
+            p.id.clone(),
+            "Develop",
+            "/home/dev/storefront",
+            "npm",
+            vec!["run".into(), "dev".into()],
+        );
+        prof.env.insert("NODE_ENV".into(), "development".into());
+        store.upsert_profile(&prof).unwrap();
+
+        let listed = store.list_profiles(&p.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Develop");
+        assert_eq!(listed[0].args, vec!["run".to_string(), "dev".to_string()]);
+        assert_eq!(listed[0].env.get("NODE_ENV").unwrap(), "development");
+    }
+
+    #[test]
+    fn profiles_are_scoped_to_their_project() {
+        let store = Store::open_in_memory().unwrap();
+        let a = sample();
+        let b = Project::new(OriginKind::Folder, "/home/dev/api", "Orders API");
+        store.upsert_project(&a).unwrap();
+        store.upsert_project(&b).unwrap();
+        store
+            .upsert_profile(&RunProfile::new(a.id.clone(), "Dev", "/a", "npm", vec![]))
+            .unwrap();
+        store
+            .upsert_profile(&RunProfile::new(b.id.clone(), "Serve", "/b", "uv", vec![]))
+            .unwrap();
+        assert_eq!(store.list_profiles(&a.id).unwrap().len(), 1);
+        assert_eq!(store.list_profiles(&b.id).unwrap()[0].name, "Serve");
+    }
+
+    #[test]
+    fn deleting_a_project_cascades_to_its_profiles() {
+        let store = Store::open_in_memory().unwrap();
+        let p = sample();
+        store.upsert_project(&p).unwrap();
+        store
+            .upsert_profile(&RunProfile::new(p.id.clone(), "Dev", "/a", "npm", vec![]))
+            .unwrap();
+        store.delete_project(&p.id).unwrap();
+        assert_eq!(
+            store.list_profiles(&p.id).unwrap().len(),
+            0,
+            "profiles are removed with their project"
+        );
     }
 }

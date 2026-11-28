@@ -3,14 +3,18 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Play, Square, RotateCw, FolderPlus, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import {
   addProject,
+  deleteProfile,
   detectCommands,
+  listProfiles,
   listProjects,
   removeProject,
   restartRun,
+  saveProfile,
   startRun,
   stopRun,
   type CommandOption,
   type Project,
+  type RunProfile,
 } from "./api";
 import { TerminalView } from "./components/TerminalView";
 
@@ -29,6 +33,7 @@ export function App() {
   const [selected, setSelected] = useState<Project | null>(null);
   const [commands, setCommands] = useState<CommandOption[]>([]);
   const [chosen, setChosen] = useState<string>("");
+  const [profiles, setProfiles] = useState<RunProfile[]>([]);
   const [run, setRun] = useState<ActiveRun | null>(null);
 
   useEffect(() => {
@@ -54,9 +59,51 @@ export function App() {
 
   async function selectProject(project: Project) {
     setSelected(project);
-    const cmds = await detectCommands(project.local_ref);
+    const [cmds, profs] = await Promise.all([
+      detectCommands(project.local_ref),
+      listProfiles(project.id),
+    ]);
     setCommands(cmds);
     setChosen(cmds[0]?.label ?? "");
+    setProfiles(profs);
+  }
+
+  async function saveCurrentAsProfile() {
+    if (!selected) return;
+    const cmd = commands.find((c) => c.label === chosen);
+    if (!cmd) return;
+    const name = window.prompt("Profile name", cmd.label);
+    if (!name) return;
+    const profile = await saveProfile({
+      projectId: selected.id,
+      name,
+      dir: selected.local_ref,
+      command: cmd.command,
+      args: cmd.args,
+    });
+    setProfiles((p) => [...p.filter((x) => x.id !== profile.id), profile]);
+  }
+
+  async function startProfile(profile: RunProfile) {
+    const runId = await startRun({
+      command: profile.command,
+      args: profile.args,
+      cwd: profile.dir,
+      rows: 24,
+      cols: 80,
+    });
+    setRun({
+      runId,
+      label: profile.name,
+      projectName: selected?.name ?? profile.name,
+      state: "running",
+    });
+  }
+
+  async function removeProfile(profile: RunProfile, e: React.MouseEvent) {
+    e.stopPropagation();
+    await deleteProfile(profile.id);
+    setProfiles((p) => p.filter((x) => x.id !== profile.id));
   }
 
   async function remove(project: Project, e: React.MouseEvent) {
@@ -66,6 +113,7 @@ export function App() {
     if (selected?.id === project.id) {
       setSelected(null);
       setCommands([]);
+      setProfiles([]);
     }
   }
 
@@ -134,6 +182,37 @@ export function App() {
           </ul>
         )}
 
+        {selected && profiles.length > 0 && (
+          <>
+            <h3 style={{ margin: "16px 0 8px" }}>Saved profiles</h3>
+            <ul className="list">
+              {profiles.map((pr) => (
+                <li key={pr.id} title={`${pr.command} ${pr.args.join(" ")}`}>
+                  <span className="row" style={{ justifyContent: "space-between" }}>
+                    <button
+                      className="icon-only"
+                      onClick={() => startProfile(pr)}
+                      disabled={!!run}
+                      title={`Start ${pr.name}`}
+                      style={{ flex: 1, justifyContent: "flex-start" }}
+                    >
+                      <Play size={14} /> {pr.name}
+                    </button>
+                    <button
+                      className="icon-only"
+                      onClick={(e) => removeProfile(pr, e)}
+                      title={`Delete profile ${pr.name}`}
+                      aria-label={`Delete profile ${pr.name}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
         <div className="theme-toggle" style={{ marginTop: 24 }}>
           <label className="muted" style={{ display: "block", marginBottom: 4 }}>
             Appearance
@@ -162,9 +241,14 @@ export function App() {
                 ))}
               </select>
               {!run ? (
-                <button className="primary" onClick={start} disabled={!chosen}>
-                  <Play size={16} /> Start
-                </button>
+                <>
+                  <button className="primary" onClick={start} disabled={!chosen}>
+                    <Play size={16} /> Start
+                  </button>
+                  <button onClick={saveCurrentAsProfile} disabled={!chosen} title="Save this command as a profile">
+                    Save as profile
+                  </button>
+                </>
               ) : (
                 <>
                   <span className={`state-badge ${run.state}`}>{run.state}</span>

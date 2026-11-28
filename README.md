@@ -57,7 +57,8 @@ yet built or not yet validated (needs that OS, a real VPN provider, or a phone).
 | Library, groups, saved views (P03) | pending | — | — | P2 |
 | Steps / build / readiness / ports (P05–P07) | partial (core) | — | — | P2 |
 | Per-process CPU/RAM metrics (P06/P12) | pending | — | — | P2 |
-| Persistence & recovery (P13/P20) | pending | — | — | P2 |
+| Catalog persistence across restart (P01/P20) | ✅ | Linux/Win/macOS | pending GUI launch | SQLite, schema-versioned; registered projects survive restart |
+| History & recovery, output spool (P13/P20) | partial | — | — | catalog done; run history + spool are follow-ups |
 | Tray / native app launch (P10) | pending | — | — | P2 |
 | VPN: NetBird / ZeroTier / Headscale (P14) | pending | — | — | P3; only ZeroTier client present in dev env |
 | Private web preview + handoff (P15/P16) | pending | — | — | P3 |

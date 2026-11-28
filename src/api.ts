@@ -7,6 +7,34 @@ export interface CommandOption {
   args: string[];
 }
 
+export interface Project {
+  id: string;
+  origin_kind: "folder" | "installed_app" | "portable";
+  local_ref: string;
+  name: string;
+  icon: string | null;
+}
+
+/** Load the persisted catalog (survives restarts). */
+export function listProjects(): Promise<Project[]> {
+  return invoke("list_projects");
+}
+
+/** Register and persist a project folder. */
+export function addProject(path: string, name: string): Promise<Project> {
+  return invoke("add_project", { path, name });
+}
+
+/** Remove a project from the catalog (its files are untouched). */
+export function removeProject(id: string): Promise<void> {
+  return invoke("remove_project", { id });
+}
+
+/** Repair a moved folder, preserving identity. */
+export function locateProject(id: string, newRef: string): Promise<void> {
+  return invoke("locate_project", { id, newRef });
+}
+
 export interface OutputEvent {
   seq: number;
   combined: boolean;

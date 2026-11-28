@@ -5,7 +5,7 @@
 //! ownership, PTY handling and lifecycle live in the core crate.
 
 use benchport_core::process::SpawnSpec;
-use benchport_core::{Id, OutputEvent, ProcState, Supervisor};
+use benchport_core::{Id, OriginKind, OutputEvent, ProcState, Project, Store, Supervisor};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,6 +28,7 @@ pub struct CommandOption {
 
 struct AppState {
     supervisor: Arc<Supervisor>,
+    store: Arc<Store>,
 }
 
 /// Maximum buffered output events per run (retention budget, D07 proposal).
@@ -146,6 +147,49 @@ fn run_state(state: tauri::State<'_, AppState>, run_id: String) -> Option<ProcSt
     state.supervisor.state(&Id::from_string(run_id))
 }
 
+/// List registered projects (P01/P20 — the catalog persists across restarts).
+#[tauri::command]
+fn list_projects(state: tauri::State<'_, AppState>) -> Result<Vec<Project>, String> {
+    state.store.list_projects().map_err(|e| e.to_string())
+}
+
+/// Register a project folder and persist it (P01).
+#[tauri::command]
+fn add_project(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<Project, String> {
+    let project = Project::new(OriginKind::Folder, path, name);
+    state
+        .store
+        .upsert_project(&project)
+        .map_err(|e| e.to_string())?;
+    Ok(project)
+}
+
+/// Remove a project from the catalog; its files are untouched (A01).
+#[tauri::command]
+fn remove_project(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .store
+        .delete_project(&Id::from_string(id))
+        .map_err(|e| e.to_string())
+}
+
+/// Repair a moved folder, preserving identity (`Locate folder`, P01/A01).
+#[tauri::command]
+fn locate_project(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    new_ref: String,
+) -> Result<(), String> {
+    state
+        .store
+        .repair_path(&Id::from_string(id), &new_ref)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -165,7 +209,19 @@ pub fn run() {
                     );
                 });
             let supervisor = Arc::new(Supervisor::new(sink, MAX_OUTPUT_EVENTS));
-            app.manage(AppState { supervisor });
+
+            // Open the local catalog store under the app data directory.
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("resolve app data directory");
+            std::fs::create_dir_all(&data_dir).ok();
+            let db_path = data_dir.join("benchport.db");
+            let store = Arc::new(
+                Store::open(&db_path.to_string_lossy()).expect("open benchport catalog database"),
+            );
+
+            app.manage(AppState { supervisor, store });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -176,6 +232,10 @@ pub fn run() {
             send_input,
             resize_run,
             run_state,
+            list_projects,
+            add_project,
+            remove_project,
+            locate_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running benchport");

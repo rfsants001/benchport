@@ -8,6 +8,7 @@
 pub mod compat;
 pub mod domain;
 pub mod id;
+pub mod metrics;
 pub mod persistence;
 pub mod planner;
 pub mod process;
@@ -17,6 +18,7 @@ pub use compat::CompatKey;
 pub use domain::OriginKind;
 pub use domain::{Dependency, Group, Project, RunProfile, Step, StepCondition};
 pub use id::Id;
+pub use metrics::{Sample, Sampler};
 pub use persistence::{Store, StoreError};
 pub use planner::{build_plan, PlanError, PlanStep, StepAction};
 pub use process::{ManagedProcess, OutputEvent, ProcError, ProcState, SpawnSpec};

@@ -14,3 +14,4 @@ uuid = { workspace = true }
 portable-pty = "0.9"
 parking_lot = "0.12"
 rusqlite = { version = "0.32", features = ["bundled"] }
+sysinfo = "0.33"

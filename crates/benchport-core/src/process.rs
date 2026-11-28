@@ -128,6 +128,8 @@ pub struct ManagedProcess {
     /// to signal anything we did not start.
     owns_child: Arc<std::sync::atomic::AtomicBool>,
     seq_hint: Arc<AtomicU64>,
+    /// OS process id captured at spawn, used as the root for metrics sampling.
+    pid: Option<u32>,
 }
 
 impl ManagedProcess {
@@ -159,6 +161,9 @@ impl ManagedProcess {
             .spawn_command(cmd)
             .map_err(|e| ProcError::Spawn(e.to_string()))?;
         drop(pair.slave);
+
+        // Capture the OS pid now; after exit the child may no longer report it.
+        let pid = child.process_id();
 
         let writer = pair
             .master
@@ -234,7 +239,13 @@ impl ManagedProcess {
             state,
             owns_child,
             seq_hint,
+            pid,
         })
+    }
+
+    /// OS process id captured at spawn (root for metrics sampling).
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// Send input to the process (only valid for a process we own — T04/T12).

@@ -301,10 +301,17 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn spec(command: &str, args: &[&str]) -> SpawnSpec {
+    /// Build a spec that runs `unix` under `sh -c` or `win` under `cmd /C`, so
+    /// the tests exercise a real process on every platform.
+    fn shell_spec(unix: &str, win: &str) -> SpawnSpec {
+        let (command, args) = if cfg!(windows) {
+            ("cmd".to_string(), vec!["/C".to_string(), win.to_string()])
+        } else {
+            ("sh".to_string(), vec!["-c".to_string(), unix.to_string()])
+        };
         SpawnSpec {
-            command: command.to_string(),
-            args: args.iter().map(|s| s.to_string()).collect(),
+            command,
+            args,
             cwd: std::env::temp_dir().to_string_lossy().to_string(),
             env: BTreeMap::new(),
             rows: 24,
@@ -316,7 +323,7 @@ mod tests {
     fn captures_output_and_completes() {
         let (tx, rx) = mpsc::channel();
         let p = ManagedProcess::spawn(
-            spec("sh", &["-c", "echo benchport-hello"]),
+            shell_spec("echo benchport-hello", "echo benchport-hello"),
             1000,
             move |ev| {
                 let _ = tx.send(ev);
@@ -351,8 +358,12 @@ mod tests {
 
     #[test]
     fn stop_terminates_a_long_process_and_is_idempotent() {
-        let mut p =
-            ManagedProcess::spawn(spec("sh", &["-c", "sleep 30"]), 100, |_| {}).expect("spawn");
+        let mut p = ManagedProcess::spawn(
+            shell_spec("sleep 30", "ping -n 31 127.0.0.1 >NUL"),
+            100,
+            |_| {},
+        )
+        .expect("spawn");
         thread::sleep(Duration::from_millis(150));
         p.stop().expect("stop");
         assert_eq!(p.state(), ProcState::Stopped);
@@ -365,7 +376,7 @@ mod tests {
     fn replay_from_cursor_returns_only_newer_events() {
         let (tx, rx) = mpsc::channel();
         let p = ManagedProcess::spawn(
-            spec("sh", &["-c", "printf 'a\\nb\\nc\\n'"]),
+            shell_spec("printf 'a\\nb\\nc\\n'", "echo a& echo b& echo c"),
             1000,
             move |ev| {
                 let _ = tx.send(ev);

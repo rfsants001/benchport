@@ -133,10 +133,16 @@ mod tests {
         })
     }
 
-    fn spec(cmd: &str) -> SpawnSpec {
+    /// Build a spec that runs `unix` under `sh -c` or `win` under `cmd /C`.
+    fn shell_spec(unix: &str, win: &str) -> SpawnSpec {
+        let (command, args) = if cfg!(windows) {
+            ("cmd".to_string(), vec!["/C".to_string(), win.to_string()])
+        } else {
+            ("sh".to_string(), vec!["-c".to_string(), unix.to_string()])
+        };
         SpawnSpec {
-            command: "sh".into(),
-            args: vec!["-c".into(), cmd.into()],
+            command,
+            args,
             cwd: std::env::temp_dir().to_string_lossy().to_string(),
             env: BTreeMap::new(),
             rows: 24,
@@ -144,11 +150,19 @@ mod tests {
         }
     }
 
+    fn echo(text: &str) -> SpawnSpec {
+        shell_spec(&format!("echo {text}"), &format!("echo {text}"))
+    }
+
+    fn long_running() -> SpawnSpec {
+        shell_spec("sleep 30", "ping -n 31 127.0.0.1 >NUL")
+    }
+
     #[test]
     fn start_tags_output_with_the_run_id() {
         let (tx, rx) = mpsc::channel();
         let sup = Supervisor::new(sink_to(tx), 1000);
-        let id = sup.start(spec("echo tagged")).unwrap();
+        let id = sup.start(echo("tagged")).unwrap();
 
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let mut matched = false;
@@ -170,8 +184,8 @@ mod tests {
         // Unknown id is a safe no-op.
         sup.stop(&Id::new()).unwrap();
         // Stopping one run does not touch another (A09 shared service spirit).
-        let a = sup.start(spec("sleep 30")).unwrap();
-        let b = sup.start(spec("sleep 30")).unwrap();
+        let a = sup.start(long_running()).unwrap();
+        let b = sup.start(long_running()).unwrap();
         std::thread::sleep(Duration::from_millis(150));
         sup.stop(&a).unwrap();
         assert_eq!(sup.state(&a), Some(ProcState::Stopped));
@@ -187,7 +201,7 @@ mod tests {
     fn restart_keeps_the_target_id() {
         let (tx, _rx) = mpsc::channel();
         let sup = Supervisor::new(sink_to(tx), 100);
-        let id = sup.start(spec("sleep 30")).unwrap();
+        let id = sup.start(long_running()).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         sup.restart(&id).unwrap();
         // Same id still tracked and running after restart.

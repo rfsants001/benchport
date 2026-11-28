@@ -147,6 +147,18 @@ export function resizeRun(runId: string, rows: number, cols: number): Promise<vo
   return invoke("resize_run", { runId, rows, cols });
 }
 
+export interface Sample {
+  pid: number | null;
+  cpu_percent: number;
+  mem_bytes: number;
+  available: boolean;
+}
+
+/** Sample CPU/memory for a run's process tree. */
+export function sampleRun(runId: string): Promise<Sample | null> {
+  return invoke("sample_run", { runId });
+}
+
 /** Subscribe to tagged process output. Returns an unlisten handle. */
 export function onOutput(cb: (payload: OutputPayload) => void): Promise<UnlistenFn> {
   return listen<OutputPayload>("benchport://output", (e) => cb(e.payload));

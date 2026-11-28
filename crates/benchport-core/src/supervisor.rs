@@ -6,6 +6,7 @@
 //! target id while the terminal tab stays put.
 
 use crate::id::Id;
+use crate::metrics::{Sample, Sampler};
 use crate::process::{ManagedProcess, OutputEvent, ProcError, ProcState, SpawnSpec};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ pub struct Supervisor {
     entries: Mutex<HashMap<Id, Entry>>,
     sink: OutputSink,
     max_events: usize,
+    sampler: Mutex<Sampler>,
 }
 
 impl Supervisor {
@@ -32,7 +34,19 @@ impl Supervisor {
             entries: Mutex::new(HashMap::new()),
             sink,
             max_events,
+            sampler: Mutex::new(Sampler::new()),
         }
+    }
+
+    /// Sample CPU/memory for a run's process tree (T07/P06/P12). Returns `None`
+    /// if the run id is unknown; an existing run with no observable process
+    /// yields a sample marked unavailable.
+    pub fn sample(&self, run_id: &Id) -> Option<Sample> {
+        let pid = {
+            let entries = self.entries.lock();
+            entries.get(run_id).and_then(|e| e.process.pid())
+        };
+        pid.map(|pid| self.sampler.lock().sample_tree(pid))
     }
 
     /// Start a process and return its run id.
@@ -208,6 +222,21 @@ mod tests {
             "stopping A must leave B running"
         );
         sup.stop(&b).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sample_reports_memory_for_a_running_process() {
+        let (tx, _rx) = mpsc::channel();
+        let sup = Supervisor::new(sink_to(tx), 100);
+        let id = sup.start(long_running()).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let sample = sup.sample(&id).expect("known run yields a sample");
+        assert!(sample.available, "a live process must be observable");
+        assert!(sample.mem_bytes > 0, "a live process reports memory");
+        // Unknown run id yields no sample at all.
+        assert!(sup.sample(&Id::new()).is_none());
+        sup.stop(&id).unwrap();
     }
 
     #[test]

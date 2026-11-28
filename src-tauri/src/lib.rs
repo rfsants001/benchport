@@ -6,7 +6,7 @@
 
 use benchport_core::process::SpawnSpec;
 use benchport_core::{
-    Group, Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Store, Supervisor,
+    Group, Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Sample, Store, Supervisor,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -147,6 +147,12 @@ fn resize_run(
 #[tauri::command]
 fn run_state(state: tauri::State<'_, AppState>, run_id: String) -> Option<ProcState> {
     state.supervisor.state(&Id::from_string(run_id))
+}
+
+/// Sample CPU/memory for a run's process tree (P06/P12/T07).
+#[tauri::command]
+fn sample_run(state: tauri::State<'_, AppState>, run_id: String) -> Option<Sample> {
+    state.supervisor.sample(&Id::from_string(run_id))
 }
 
 /// List registered projects (P01/P20 — the catalog persists across restarts).
@@ -338,6 +344,7 @@ pub fn run() {
             send_input,
             resize_run,
             run_state,
+            sample_run,
             list_projects,
             add_project,
             remove_project,

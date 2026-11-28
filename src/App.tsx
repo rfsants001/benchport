@@ -15,6 +15,7 @@ import {
   removeProject,
   removeProjectFromGroup,
   restartRun,
+  sampleRun,
   saveProfile,
   startRun,
   stopRun,
@@ -22,6 +23,7 @@ import {
   type Group,
   type Project,
   type RunProfile,
+  type Sample,
 } from "./api";
 import { TerminalView } from "./components/TerminalView";
 
@@ -42,6 +44,7 @@ export function App() {
   const [chosen, setChosen] = useState<string>("");
   const [profiles, setProfiles] = useState<RunProfile[]>([]);
   const [run, setRun] = useState<ActiveRun | null>(null);
+  const [sample, setSample] = useState<Sample | null>(null);
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
@@ -50,6 +53,28 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Poll per-process metrics while a run is active (~1s, P06/P12).
+  useEffect(() => {
+    if (!run || run.state !== "running") {
+      setSample(null);
+      return;
+    }
+    let alive = true;
+    const tick = () => {
+      sampleRun(run.runId)
+        .then((s) => {
+          if (alive) setSample(s);
+        })
+        .catch(() => {});
+    };
+    tick();
+    const h = setInterval(tick, 1000);
+    return () => {
+      alive = false;
+      clearInterval(h);
+    };
+  }, [run]);
 
   // Load the persisted catalog + groups on startup (P20 continuity, P03).
   useEffect(() => {
@@ -387,6 +412,13 @@ export function App() {
                   <button onClick={() => setRun(null)} title="Close this run">
                     New run
                   </button>
+                  <span className="muted" style={{ marginLeft: "auto" }} title="Process tree CPU and memory">
+                    {run.state !== "running"
+                      ? ""
+                      : !sample || !sample.available
+                        ? "metrics unavailable"
+                        : `CPU ${sample.cpu_percent.toFixed(0)}% · RAM ${(sample.mem_bytes / 1048576).toFixed(0)} MB${sample.pid ? ` · PID ${sample.pid}` : ""}`}
+                  </span>
                 </>
               )}
             </>

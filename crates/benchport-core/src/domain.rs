@@ -38,6 +38,8 @@ pub struct Project {
 pub struct RunProfile {
     pub id: Id,
     pub project_id: Id,
+    /// Human name, e.g. "Develop", "Test", "Preview build".
+    pub name: String,
     /// Monotonic revision; the launched attempt keeps the revision it used.
     pub revision: u32,
     /// Working directory resolved on the host.
@@ -97,6 +99,29 @@ impl Project {
             local_ref: local_ref.into(),
             name: name.into(),
             icon: None,
+        }
+    }
+}
+
+impl RunProfile {
+    /// Create a profile with no extra steps and revision 1.
+    pub fn new(
+        project_id: Id,
+        name: impl Into<String>,
+        dir: impl Into<String>,
+        command: impl Into<String>,
+        args: Vec<String>,
+    ) -> Self {
+        RunProfile {
+            id: Id::new(),
+            project_id,
+            name: name.into(),
+            revision: 1,
+            dir: dir.into(),
+            command: command.into(),
+            args,
+            env: BTreeMap::new(),
+            steps: Vec::new(),
         }
     }
 }

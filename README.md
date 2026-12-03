@@ -1,166 +1,133 @@
 # Benchport
 
-*An open-source desktop app to catalog, run and privately preview your local projects — on Linux, Windows and macOS.*
+![Benchport ASCII workstation opening in the Carbon theme](src/assets/opening-carbon.png)
 
-Benchport is a workbench for the projects you develop on your own machine. It
-remembers how each project starts, supervises the processes for you with a real
-interactive terminal, shows true per-process status, and lets you open a running
-project on your phone over your own private network — without deploying anything.
+**A desktop workbench for local development.** Register projects, save their commands, and run them in an interactive terminal. Use Split to follow several services at once, then open Runs to inspect previous attempts.
 
-> **Status:** v1 in active development. The desktop shell, the process supervisor
-> and the register → run → terminal → stop/restart path are implemented and
-> covered by tests on Linux, Windows and macOS. Networking, private preview,
-> remote desktop, VPN integrations and packaging are in progress. See
-> [Feature status](#feature-status) for exactly what is implemented, what is
-> validated on which OS, and what is still pending.
+[Download](#download) · [Run from source](#run-from-source) · [Windows and WSL](#windows-and-wsl) · [Screenshots](#screenshots)
 
-## A concrete example
+> **Project status:** v1 is in development. The Linux desktop app has been tested on Ubuntu under WSLg with a real PTY. The current Windows and macOS builds still need native validation. Private web previews have local automated tests. Phone-over-VPN validation and remote desktop remain open.
 
-You maintain a store. The **Storefront** (a Node front-end) talks to an
-**Orders API** (Python). A bug only shows up on a phone, on mobile data.
+## Download
 
-With Benchport you:
+Check [GitHub Releases](https://github.com/rfsants001/benchport/releases) for published installers. The repository currently has no published releases. To try the app today, use a test package you received directly or [build it from source](#run-from-source).
 
-1. Register both folders and mark the Orders API as a dependency of the Storefront.
-2. Press **Start** on a saved session. Benchport starts the API, waits until its
-   health check passes, then starts the front — in the right order.
-3. Watch both in **Split**, each panel with its own scroll position and filter.
-4. Share the checkout to an authorized phone over your VPN and change a test
-   order from the same private address.
-5. Stop the session. A service another session still uses stays alive.
+| Where you want to run Benchport | Package to look for |
+| --- | --- |
+| Native Windows | `.msi` or the Windows setup `.exe` |
+| macOS | `.dmg` for your CPU architecture |
+| Debian, Ubuntu or Ubuntu in WSLg | `.deb` for your CPU architecture |
+| Fedora or other Linux distributions | `.rpm` or `.AppImage`, when available |
 
-The next day the same configuration is still there — one gesture to bring it all back.
+If you already have a Debian test package, open an Ubuntu terminal in the download directory and run:
 
-## Why Benchport exists
+```bash
+sudo apt install ./benchport-0.1.0-desktop-test-amd64.deb
+benchport
+```
 
-Terminals and scripts are flexible but you pay for it every morning: remembering
-commands, juggling terminals, figuring out which service failed, and reproducing
-a bug on another device. Benchport reuses your existing commands and adds a
-catalog, ordered startup, real observability and private, revocable access — so
-reproducing a real problem stops being busywork.
+Replace the filename with the package you downloaded. On WSL, run these commands **inside Ubuntu**. The window opens through WSLg, and your projects run in that Linux distribution.
 
-## Feature status
+Maintainers can run **Desktop installers** under [GitHub Actions](https://github.com/rfsants001/benchport/actions) when the [installer workflow](.github/workflows/installers.yml) is present on the default branch. Download the platform artifact from the completed run and extract it. Workflow artifacts are test builds. Release assets are published separately.
 
-Legend: **Implemented** = code + automated tests · **Built on** = compiles in CI
-on that OS · **Interactive** = exercised by launching the GUI · **Pending** = not
-yet built or not yet validated (needs that OS, a real VPN provider, or a phone).
+## Windows and WSL
 
-| Capability | Implemented | Built on | Interactive | Notes |
-| --- | --- | --- | --- | --- |
-| Register a project folder (P01) | ✅ | Linux/Win/macOS | pending GUI launch | |
-| Detect runnable commands, no scripts run on discovery (P02/P04) | ✅ | Linux/Win/macOS | pending GUI launch | package.json scripts + interactive shell |
-| Start / stop / restart the correct process (P09) | ✅ | Linux/Win/macOS | pending GUI launch | ownership-checked, serialized per target |
-| Interactive PTY terminal, streamed output (P11) | ✅ | Linux/Win/macOS | pending GUI launch | output capture asserted on Unix; Windows ConPTY text capture pending experiment |
-| Dependency ordering + cycle rejection (P08) | ✅ | Linux/Win/macOS | n/a (core) | planner unit tests |
-| Shared-service reuse across sessions (P08/P09) | ✅ (core) | Linux/Win/macOS | pending GUI | compatibility-key tests |
-| Paper / Carbon themes (P19) | ✅ | — | pending GUI launch | |
-| Search + groups + membership (P03) | ✅ | Linux/Win/macOS | pending GUI launch | search by name, create/delete groups, filter + toggle membership; subgroups/saved views pending |
-| Named run profiles per project (P04) | ✅ | Linux/Win/macOS | pending GUI launch | save/list/start/delete; profile steps (P05) pending |
-| Steps / build / readiness / ports (P05–P07) | partial (core) | — | — | P2 |
-| Per-process CPU/RAM metrics (P06/P12) | ✅ | Linux/Win/macOS | pending GUI launch | live tree CPU/RAM/PID, ~1s; missing≠zero. CPU base/period doc + restart isolation pending |
-| Catalog persistence across restart (P01/P20) | ✅ | Linux/Win/macOS | pending GUI launch | SQLite, schema-versioned; registered projects survive restart |
-| History & recovery, output spool (P13/P20) | partial | — | — | catalog done; run history + spool are follow-ups |
-| Tray / native app launch (P10) | pending | — | — | P2 |
-| VPN: NetBird / ZeroTier / Headscale (P14) | pending | — | — | P3; only ZeroTier client present in dev env |
-| Private web preview + handoff (P15/P16) | pending | — | — | P3 |
-| Remote desktop + mobile client (P17) | pending | — | — | P3; capture per OS is an open experiment (D05) |
-| Community recipes (P18) | pending | — | — | P3 |
-| Installable packages per OS (P20/T14) | pending | — | — | P4 |
+| What you want to do | How it works today |
+| --- | --- |
+| Run Windows tools from the native Windows app | Build Benchport for Windows and register a Windows project folder. Commands use Windows tools and paths. |
+| Run Linux tools for a project inside WSL | Run the **Linux build inside the same WSL 2 distribution** as the project. WSLg displays the window on your Windows desktop. |
+| Manage Linux projects from the native Windows app | Automatic WSL detection and a distro-aware runner are planned. Opening a `\\wsl.localhost\…` folder by itself does not select a Linux runtime. |
 
-The full design, including the per-OS and per-provider capability matrix and
-every requirement, is in the [SDD](docs/v1/SDD.md).
+In **PowerShell**, check your installed distributions and WSL version:
 
-## Prerequisites
+```powershell
+wsl --list --verbose
+```
 
-- **Rust** (stable) — <https://rustup.rs>
-- **Node.js** 20+ and **pnpm** 9+
-- **OS build dependencies for Tauri 2:**
-  - **Linux (Fedora/Nobara):** `sudo dnf install -y webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel curl wget file patchelf @development-tools`
-  - **Linux (Debian/Ubuntu):** `sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential curl wget file`
-  - **Windows:** Microsoft Visual Studio C++ Build Tools and WebView2 (preinstalled on Windows 11).
-  - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
-- See the official list: <https://tauri.app/start/prerequisites/>.
+If you need Ubuntu with GUI support, follow Microsoft's [WSL installation guide](https://learn.microsoft.com/en-us/windows/wsl/install) and [WSLg setup guide](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps). Then open the Ubuntu shell:
 
-## Quick start
+```powershell
+wsl --distribution Ubuntu
+```
+
+From that shell, install the Linux dependencies and follow the source setup below. Keep the checkout under the Linux home directory, for example `~/dev/benchport`, and use the Linux project path when adding a folder. The planned Windows integration will discover installed distributions, let you select the runtime per profile, and keep process ownership inside the chosen distribution.
+
+## Run from source
+
+Install Git, [Rust stable](https://rustup.rs/), Node.js 20 or newer, and pnpm 9 or newer in the environment that will run Benchport. Check with `git --version`, `cargo --version`, `node --version`, and `pnpm --version`. If pnpm is missing, run `npm install --global pnpm@9`.
+
+### Platform prerequisites
+
+- **Debian, Ubuntu and WSL Ubuntu:** install the GTK, WebKitGTK and desktop integration development packages below.
+- **Windows:** install Visual Studio Build Tools with **Desktop development with C++**, the Windows SDK, and Microsoft Edge WebView2 Runtime. Run the source commands in PowerShell for a native Windows build.
+- **macOS:** install the Xcode Command Line Tools with `xcode-select --install`.
+- **Fedora / Nobara:** install `webkit2gtk4.1-devel`, `gtk3-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `dbus-devel` and the compiler/build tools. See the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your distribution and packaging target.
+
+On Debian or Ubuntu:
+
+```bash
+sudo apt update
+sudo apt install -y git curl build-essential pkg-config libssl-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+```
+
+### Clone and launch
 
 ```bash
 git clone https://github.com/rfsants001/benchport.git
 cd benchport
-pnpm install
+pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-This launches Benchport. Click **Add project folder**, pick a folder (any folder
-with a `package.json`, or any folder at all), choose a command, and press
-**Start**. You get a live, interactive terminal; **Stop** and **Restart** act on
-that exact process.
+The commands above also work in PowerShell. Run them **inside Ubuntu** for a WSLg build. For a checkout you already have, start in its root directory and run the last two commands. The desktop window is the normal app entry point.
 
-## Developing, testing and packaging
+1. Choose **Add folder** and select a local project.
+2. Review a detected command or open **Custom command** to enter an executable, arguments and working directory.
+3. Press **Start**. Open **Workspace** for live output and controls. Start a second project to enable **Split** at desktop widths.
+4. Open **Runs** to review a finished attempt, or **Sessions** to save a set of profiles and configure dependencies.
+
+### Test and build installers
 
 ```bash
-# Run the headless core test suite (no display needed)
-cargo test -p benchport-core
-
-# Lint and format
-cargo clippy -p benchport-core -- -D warnings
-cargo fmt --all --check
-
-# Type-check and build the frontend
+cargo test -p benchport-core --locked
+cargo test --workspace --locked
+cargo fmt --all -- --check
 pnpm build
-
-# Run the app in development
-pnpm tauri dev
-
-# Produce installers for the current OS (.deb/.rpm/.AppImage, .msi/NSIS, .app/.dmg)
 pnpm tauri build
 ```
 
-CI runs the core tests, clippy and format checks and builds the desktop binary
-on Linux, Windows and macOS for every pull request.
+The core suite runs without a desktop environment. The workspace suite and installer build require the platform dependencies above. The Tauri build writes packages under `target/release/bundle/`. Build on the target operating system for a native package.
 
-## VPN, permissions and stopping a share
+## Screenshots
 
-- **VPN (planned, P14):** Benchport will use your own VPN client — NetBird,
-  ZeroTier or Headscale — to reach your machine from another device. It reads the
-  installed client's state; it never ships its own coordination server. Each
-  provider keeps its own vocabulary and auth flow.
-- **System permissions (planned, P17):** remote desktop asks for explicit screen
-  capture and input consent per OS (ScreenCaptureKit on macOS, the xdg
-  RemoteDesktop portal on Linux/Wayland, the platform API on Windows) and shows an
-  indicator on the host while a remote session is open.
-- **Stop sharing (planned, P15/P16):** removing a preview or revoking a grant
-  closes the private access — including a connection that is already open and a
-  copied URL — while the local process keeps running.
+These captures show the desktop frontend with sample projects and run output.
 
-These flows are specified in the [SDD](docs/v1/SDD.md) (§6, §7) and will be
-documented here with exact steps as they land.
+| Projects | Workspace in Split |
+| --- | --- |
+| ![Project catalog and selected run command](.github/images/projects.png) | ![Two process terminals side by side in the Carbon theme](.github/images/workspace-split.png) |
+
+**Runs** shows recorded output, exit status and the command used.
+
+![Run history with a completed test and its recorded output](.github/images/runs.png)
+
+[Visual atlas](Benchport-layouts-v1.pdf) · [ASCII opening video](Benchport-abertura.mp4)
+
+## Current scope
+
+- **Projects and sessions** cover folder and executable registration, read-only manifest discovery, groups, saved views, profile preparation and dependency ordering.
+- **Execution** includes interactive PTYs, Tabs and Split, combined output, readiness checks, CPU/RAM samples and local run history.
+- **Network** reads the installed VPN client. Temporary HTTP previews use observed peer IPs, a QR code and revocable access. The current ZeroTier adapter can show membership and peer identifiers. ZeroTier preview access still requires a provider-backed peer-to-IP mapping. Client permission prompts, real phone tests and remote desktop are still open.
+- **Appearance** includes Paper, Carbon, system theme, custom accents and a skippable ASCII opening with a static reduced-motion mode.
 
 ## Repository structure
 
-```
-benchport/
-├─ docs/v1/              Product package + SDD
-│  ├─ SDD.md             Software Design Document (architecture, matrices, ADRs)
-│  ├─ 01-brd.md … 09-design-system.md
-│  └─ 07-handoff-claude.md
-├─ crates/benchport-core/  Headless Rust core (catalog, planner, supervisor, PTY)
-├─ src-tauri/            Tauri 2 desktop shell (IPC, window, tray) + icons
-├─ src/                  React + TypeScript UI (themes, xterm terminal)
-├─ Benchport-layouts-v1.pdf          Visual atlas (36 pages)
-├─ Benchport-estudo-interativo.html  Interactive appearance study
-└─ Benchport-abertura.mp4            ASCII opening reference
-```
-
-## Product notebook and design
-
-- [Software Design Document](docs/v1/SDD.md) — architecture, domain, per-OS
-  matrix, security, verification, D01–D10 decisions.
-- [Functional / E2E review guide](docs/v1/FUNCTIONAL-REVIEW.md) — how to launch
-  the app and drive every implemented flow end to end (FR-01…FR-22).
-- [Design system](docs/v1/09-design-system.md) — components, icons, themes, ASCII intro.
-- [Requirements package](docs/v1/README.md) — BRD, PRD, TRD, domain contracts,
-  UX inventory, acceptance matrix, decisions.
-- [Visual atlas](Benchport-layouts-v1.pdf) and [interactive study](Benchport-estudo-interativo.html).
+| Path | Contents |
+| --- | --- |
+| `crates/benchport-core/` | Headless Rust core, catalog, planner, supervisor and PTY |
+| `src-tauri/` | Tauri IPC, window, tray and native integrations |
+| `src/` | React and TypeScript desktop frontend |
 
 ## Contributing
 

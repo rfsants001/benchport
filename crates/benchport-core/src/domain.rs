@@ -40,6 +40,18 @@ pub struct Group {
     pub name: String,
     /// Optional accent color for the group (hex).
     pub color: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub parent: Option<Id>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub favorite_session: Option<Id>,
 }
 
 impl Group {
@@ -48,6 +60,12 @@ impl Group {
             id: Id::new(),
             name: name.into(),
             color,
+            description: String::new(),
+            icon: String::new(),
+            parent: None,
+            pinned: false,
+            position: 0,
+            favorite_session: None,
         }
     }
 }
@@ -72,6 +90,8 @@ pub struct RunProfile {
     pub env: BTreeMap<String, String>,
     /// Ordered preparation/build/start steps.
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub readiness: Option<crate::Readiness>,
 }
 
 /// When a step runs (P05).
@@ -94,6 +114,10 @@ pub struct Step {
     pub id: Id,
     pub position: u32,
     pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub condition: StepCondition,
     pub required: bool,
 }
@@ -142,6 +166,7 @@ impl RunProfile {
             args,
             env: BTreeMap::new(),
             steps: Vec::new(),
+            readiness: None,
         }
     }
 }

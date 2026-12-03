@@ -4,14 +4,26 @@
 //! commands to the WebView and forwards process output as events. All process
 //! ownership, PTY handling and lifecycle live in the core crate.
 
+mod preview;
+mod vpn;
+
+use benchport_core::preparation::{self, StepDecision};
 use benchport_core::process::SpawnSpec;
+use benchport_core::recipe::Recipe;
+use benchport_core::sessions::SavedSession;
 use benchport_core::{
-    Group, Id, OriginKind, OutputEvent, ProcState, Project, RunProfile, Sample, Store, Supervisor,
+    Attempt, Group, History, Id, OriginKind, OutputEvent, ProcState, Project, Readiness,
+    RunProfile, Sample, Store, Supervisor,
 };
-use serde::Serialize;
-use std::collections::BTreeMap;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// Output chunk forwarded to the UI, tagged with its originating run.
 #[derive(Clone, Serialize)]
@@ -31,6 +43,82 @@ pub struct CommandOption {
 struct AppState {
     supervisor: Arc<Supervisor>,
     store: Arc<Store>,
+    history: Arc<History>,
+    previews: preview::Previews,
+    tracked: Arc<Mutex<HashMap<Id, TrackedRun>>>,
+    preparing: Arc<Mutex<std::collections::HashSet<Id>>>,
+    confirming_quit: AtomicBool,
+    tray_available: bool,
+}
+
+#[derive(Clone, Deserialize)]
+struct RunContext {
+    project_id: String,
+    project: String,
+    profile: String,
+    profile_id: Option<Id>,
+}
+
+struct TrackedRun {
+    context: RunContext,
+    command: String,
+    directory: String,
+    secrets: Vec<String>,
+    attempt: Option<Id>,
+    observed_exit: Option<Instant>,
+    readiness: Option<Readiness>,
+    readiness_cursor: u64,
+    readiness_tail: String,
+    marker_seen: bool,
+}
+
+impl TrackedRun {
+    fn new_attempt(&self) -> Attempt {
+        Attempt::new(
+            self.context.project_id.clone(),
+            self.context.project.clone(),
+            self.context.profile.clone(),
+            &self.command,
+            &self.directory,
+            &self.secrets,
+        )
+    }
+}
+
+fn archive_run(
+    history: &History,
+    store: &Store,
+    supervisor: &Supervisor,
+    id: &Id,
+    run: &mut TrackedRun,
+    status: &ProcState,
+) -> Result<(), String> {
+    if let Some(attempt) = &run.attempt {
+        let (events, gap) = supervisor.replay_from(id, 0).unwrap_or_default();
+        let output: String = events.into_iter().map(|event| event.text).collect();
+        history
+            .finish(store, attempt, status, output, gap, &run.secrets)
+            .map_err(|error| error.to_string())?;
+        run.attempt = None;
+        run.observed_exit = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_attempts(state: tauri::State<'_, AppState>) -> Result<Vec<Attempt>, String> {
+    state
+        .history
+        .list(&state.store)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn attempt_output(state: tauri::State<'_, AppState>, id: String) -> Result<Option<String>, String> {
+    state
+        .history
+        .output(&state.store, &id)
+        .map_err(|error| error.to_string())
 }
 
 /// Maximum buffered output events per run (retention budget, D07 proposal).
@@ -78,8 +166,61 @@ fn default_shell() -> String {
     }
 }
 
+type Environment = BTreeMap<String, String>;
+
+fn verify_environment(values: &Environment) -> Result<(), String> {
+    if values.len() > 128
+        || values.iter().any(|(name, value)| {
+            name.is_empty()
+                || name.len() > 128
+                || value.len() > 8192
+                || value.contains('\0')
+                || !name.bytes().enumerate().all(|(index, byte)| {
+                    byte == b'_'
+                        || byte.is_ascii_alphabetic()
+                        || (index > 0 && byte.is_ascii_digit())
+                })
+        })
+    {
+        return Err("Environment keys need a valid variable name and values under 8 KiB.".into());
+    }
+    Ok(())
+}
+
+fn keyring_entry(profile: &Id) -> Result<keyring::Entry, String> {
+    keyring::Entry::new("dev.benchport.profile", profile.as_str())
+        .map_err(|_| "The system credential store is unavailable.".into())
+}
+
+fn load_profile_secret(store: &Store, profile: &Id) -> Result<Environment, String> {
+    if !store
+        .profile_has_secrets(profile)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(Environment::new());
+    }
+    let raw = keyring_entry(profile)?.get_password().map_err(|_| {
+        "Unlock the system credential store or restore the missing profile secret.".to_owned()
+    })?;
+    serde_json::from_str(&raw)
+        .map_err(|_| "The credential store returned an invalid profile secret.".to_owned())
+}
+
+fn erase_profile_secret(store: &Store, profile: &Id) -> Result<(), String> {
+    if !store
+        .profile_has_secrets(profile)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(());
+    }
+    match keyring_entry(profile)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Could not remove the profile secret from the credential store.".into()),
+    }
+}
+
 #[tauri::command]
-fn start_run(
+async fn start_run(
     state: tauri::State<'_, AppState>,
     command: String,
     args: Vec<String>,
@@ -87,36 +228,158 @@ fn start_run(
     env: Option<BTreeMap<String, String>>,
     rows: u16,
     cols: u16,
+    context: Option<RunContext>,
+    readiness: Option<Readiness>,
 ) -> Result<String, String> {
-    let spec = SpawnSpec {
+    let mut environment = env.unwrap_or_default();
+    if let Some(profile) = context
+        .as_ref()
+        .and_then(|context| context.profile_id.clone())
+    {
+        let store = Arc::clone(&state.store);
+        let secret =
+            tauri::async_runtime::spawn_blocking(move || load_profile_secret(&store, &profile))
+                .await
+                .map_err(|error| error.to_string())??;
+        environment.extend(secret);
+    }
+    verify_environment(&environment)?;
+    if let Some(check) = &readiness {
+        check.check_available()?;
+    }
+    let mut spec = SpawnSpec {
         command,
         args,
         cwd,
-        env: env.unwrap_or_default(),
+        env: environment,
         rows,
         cols,
     };
+    if let Some(check) = &readiness {
+        if let Some(variable) = &check.port_variable {
+            spec.env.insert(variable.clone(), check.port.to_string());
+        }
+    }
+    let Some(context) = context else {
+        return state
+            .supervisor
+            .start(spec)
+            .map(|id| id.to_string())
+            .map_err(|error| error.to_string());
+    };
+    let mut run = TrackedRun {
+        context,
+        command: spec.command.clone(),
+        directory: spec.cwd.clone(),
+        secrets: spec
+            .env
+            .iter()
+            .filter(|(key, _)| {
+                readiness.as_ref().and_then(|r| r.port_variable.as_ref()) != Some(*key)
+            })
+            .map(|(_, value)| value.clone())
+            .collect(),
+        attempt: None,
+        observed_exit: None,
+        readiness,
+        readiness_cursor: 0,
+        readiness_tail: String::new(),
+        marker_seen: false,
+    };
+    let attempt = run.new_attempt();
     state
-        .supervisor
-        .start(spec)
-        .map(|id| id.to_string())
-        .map_err(|e| e.to_string())
+        .history
+        .start(&state.store, &attempt)
+        .map_err(|error| error.to_string())?;
+    match state.supervisor.start(spec) {
+        Ok(id) => {
+            run.attempt = Some(attempt.id);
+            state.tracked.lock().insert(id.clone(), run);
+            Ok(id.to_string())
+        }
+        Err(error) => {
+            state
+                .history
+                .finish(
+                    &state.store,
+                    &attempt.id,
+                    &ProcState::Failed { code: None },
+                    String::new(),
+                    false,
+                    &run.secrets,
+                )
+                .map_err(|failure| format!("{error}; recording history failed: {failure}"))?;
+            Err(error.to_string())
+        }
+    }
 }
 
 #[tauri::command]
 fn stop_run(state: tauri::State<'_, AppState>, run_id: String) -> Result<(), String> {
-    state
-        .supervisor
-        .stop(&Id::from_string(run_id))
-        .map_err(|e| e.to_string())
+    let id = Id::from_string(run_id);
+    state.previews.revoke_for_run(&id);
+    state.supervisor.stop(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn restart_run(state: tauri::State<'_, AppState>, run_id: String) -> Result<(), String> {
+    let id = Id::from_string(run_id);
+    state.previews.revoke_for_run(&id);
+    let mut tracked = state.tracked.lock();
+    let Some(run) = tracked.get_mut(&id) else {
+        return state
+            .supervisor
+            .restart(&id)
+            .map_err(|error| error.to_string());
+    };
+    if let Some(status) = state.supervisor.state(&id) {
+        let status = match status {
+            ProcState::Starting | ProcState::Running => {
+                state
+                    .supervisor
+                    .stop(&id)
+                    .map_err(|error| error.to_string())?;
+                ProcState::Stopped
+            }
+            other => other,
+        };
+        archive_run(
+            &state.history,
+            &state.store,
+            &state.supervisor,
+            &id,
+            run,
+            &status,
+        )?;
+    }
+    let attempt = run.new_attempt();
     state
-        .supervisor
-        .restart(&Id::from_string(run_id))
-        .map_err(|e| e.to_string())
+        .history
+        .start(&state.store, &attempt)
+        .map_err(|error| error.to_string())?;
+    run.readiness_cursor = 0;
+    run.readiness_tail.clear();
+    run.marker_seen = false;
+    match state.supervisor.restart(&id) {
+        Ok(()) => {
+            run.attempt = Some(attempt.id);
+            Ok(())
+        }
+        Err(error) => {
+            state
+                .history
+                .finish(
+                    &state.store,
+                    &attempt.id,
+                    &ProcState::Failed { code: None },
+                    String::new(),
+                    false,
+                    &run.secrets,
+                )
+                .map_err(|failure| format!("{error}; recording history failed: {failure}"))?;
+            Err(error.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -149,6 +412,78 @@ fn run_state(state: tauri::State<'_, AppState>, run_id: String) -> Option<ProcSt
     state.supervisor.state(&Id::from_string(run_id))
 }
 
+#[derive(Serialize)]
+struct ReadinessStatus {
+    port: u16,
+    ready: bool,
+    method: &'static str,
+}
+
+#[tauri::command]
+async fn run_readiness(
+    state: tauri::State<'_, AppState>,
+    run_id: String,
+) -> Result<Option<ReadinessStatus>, String> {
+    let id = Id::from_string(run_id);
+    let (config, marker_seen) = {
+        let mut tracked = state.tracked.lock();
+        let Some(run) = tracked.get_mut(&id) else {
+            return Ok(None);
+        };
+        let Some(config) = run.readiness.clone() else {
+            return Ok(None);
+        };
+        if !run.marker_seen {
+            if let Some((events, gap)) = state.supervisor.replay_from(&id, run.readiness_cursor) {
+                if gap {
+                    run.readiness_tail.clear();
+                }
+                for event in events {
+                    run.readiness_cursor = event.seq;
+                    run.readiness_tail.push_str(&event.text);
+                    if run.readiness_tail.contains(&config.marker) {
+                        run.marker_seen = true;
+                        run.readiness_tail.clear();
+                        break;
+                    }
+                    let mut keep = run.readiness_tail.len().saturating_sub(config.marker.len());
+                    while !run.readiness_tail.is_char_boundary(keep) {
+                        keep += 1;
+                    }
+                    run.readiness_tail.drain(..keep);
+                }
+            }
+        }
+        (config, run.marker_seen)
+    };
+    let method = if config.http_path.is_some() {
+        "HTTP health"
+    } else {
+        "TCP"
+    };
+    let port = config.port;
+    let ready = marker_seen
+        && matches!(state.supervisor.state(&id), Some(ProcState::Running))
+        && tauri::async_runtime::spawn_blocking(move || config.responds())
+            .await
+            .map_err(|error| error.to_string())?
+        && matches!(state.supervisor.state(&id), Some(ProcState::Running));
+    Ok(Some(ReadinessStatus {
+        port,
+        ready,
+        method,
+    }))
+}
+
+/// Replay buffered chunks that may have arrived before the webview subscribed.
+#[tauri::command]
+fn replay_output(
+    state: tauri::State<'_, AppState>,
+    run_id: String,
+) -> Option<(Vec<OutputEvent>, bool)> {
+    state.supervisor.replay_from(&Id::from_string(run_id), 0)
+}
+
 /// Sample CPU/memory for a run's process tree (P06/P12/T07).
 #[tauri::command]
 fn sample_run(state: tauri::State<'_, AppState>, run_id: String) -> Option<Sample> {
@@ -161,28 +496,106 @@ fn list_projects(state: tauri::State<'_, AppState>) -> Result<Vec<Project>, Stri
     state.store.list_projects().map_err(|e| e.to_string())
 }
 
-/// Register a project folder and persist it (P01).
+#[tauri::command]
+async fn scan_project_root(
+    path: String,
+) -> Result<Vec<benchport_core::discovery::Candidate>, String> {
+    tauri::async_runtime::spawn_blocking(move || benchport_core::discovery::scan(Path::new(&path)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn validate_origin(path: &Path, origin: &OriginKind) -> Result<(), String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let valid = match origin {
+        OriginKind::Folder => path.is_dir(),
+        OriginKind::Portable => path.is_file(),
+        OriginKind::InstalledApp if cfg!(target_os = "macos") => {
+            path.is_dir() && extension.eq_ignore_ascii_case("app")
+        }
+        OriginKind::InstalledApp if cfg!(target_os = "windows") => {
+            path.is_file()
+                && ["lnk", "exe"]
+                    .iter()
+                    .any(|kind| extension.eq_ignore_ascii_case(kind))
+        }
+        OriginKind::InstalledApp => path.is_file() && extension.eq_ignore_ascii_case("desktop"),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("Choose an existing path matching the project type.".into())
+    }
+}
+
 #[tauri::command]
 fn add_project(
     state: tauri::State<'_, AppState>,
     path: String,
     name: String,
+    origin_kind: Option<OriginKind>,
 ) -> Result<Project, String> {
-    let project = Project::new(OriginKind::Folder, path, name);
+    let origin = origin_kind.unwrap_or(OriginKind::Folder);
+    validate_origin(Path::new(&path), &origin)?;
+    let project = Project::new(origin, path, name);
     state
         .store
         .upsert_project(&project)
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
     Ok(project)
+}
+
+#[tauri::command]
+fn open_installed_app(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let project = state
+        .store
+        .list_projects()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.id.as_str() == id && item.origin_kind == OriginKind::InstalledApp)
+        .ok_or_else(|| "Installed app is not registered.".to_string())?;
+    validate_origin(Path::new(&project.local_ref), &project.origin_kind)?;
+    #[cfg(target_os = "linux")]
+    {
+        let result = std::process::Command::new("gio")
+            .arg("launch")
+            .arg(project.local_ref)
+            .status()
+            .map_err(|error| error.to_string())?;
+        if result.success() {
+            Ok(())
+        } else {
+            Err("The desktop launcher could not open this entry.".into())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        _app.opener()
+            .open_path(project.local_ref, None::<&str>)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Remove a project from the catalog; its files are untouched (A01).
 #[tauri::command]
 fn remove_project(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    state
+    let id = Id::from_string(id);
+    let profiles = state
         .store
-        .delete_project(&Id::from_string(id))
-        .map_err(|e| e.to_string())
+        .list_profiles(&id)
+        .map_err(|error| error.to_string())?;
+    for profile in profiles {
+        erase_profile_secret(&state.store, &profile.id)?;
+    }
+    state.store.delete_project(&id).map_err(|e| e.to_string())
 }
 
 /// Repair a moved folder, preserving identity (`Locate folder`, P01/A01).
@@ -192,9 +605,17 @@ fn locate_project(
     id: String,
     new_ref: String,
 ) -> Result<(), String> {
+    let project = state
+        .store
+        .list_projects()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.id.as_str() == id)
+        .ok_or_else(|| "Project is not registered.".to_string())?;
+    validate_origin(Path::new(&new_ref), &project.origin_kind)?;
     state
         .store
-        .repair_path(&Id::from_string(id), &new_ref)
+        .repair_path(&project.id, &new_ref)
         .map_err(|e| e.to_string())
 }
 
@@ -212,28 +633,158 @@ fn list_profiles(
 
 /// Save a run profile so a project remembers a named command (P04).
 #[tauri::command]
-fn save_profile(
+async fn prepare_profile(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    profile_id: String,
+    skip_optional: bool,
+) -> Result<(), String> {
+    let profiles = state
+        .store
+        .list_profiles(&Id::from_string(&project_id))
+        .map_err(|error| error.to_string())?;
+    let mut profile = profiles
+        .into_iter()
+        .find(|profile| profile.id.as_str() == profile_id)
+        .ok_or_else(|| "Run profile no longer exists.".to_string())?;
+    if profile.steps.is_empty() {
+        return Ok(());
+    }
+    if !state.preparing.lock().insert(profile.id.clone()) {
+        return Err("This profile is already preparing.".into());
+    }
+    let preparing = Arc::clone(&state.preparing);
+    let store = Arc::clone(&state.store);
+    let supervisor = Arc::clone(&state.supervisor);
+    let history = Arc::clone(&state.history);
+    let work_id = profile.id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        profile
+            .env
+            .extend(load_profile_secret(&store, &profile.id)?);
+        let mut previous = true;
+        let project = store
+            .list_projects()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|project| project.id == profile.project_id)
+            .ok_or_else(|| "Project no longer exists.".to_string())?;
+        let mut steps: Vec<_> = profile.steps.iter().collect();
+        steps.sort_by_key(|step| step.position);
+        let secrets: Vec<_> = profile.env.values().cloned().collect();
+        for step in steps {
+            let StepDecision::Run { signature } =
+                preparation::decide(&profile, step, &store, previous, skip_optional)?
+            else {
+                continue;
+            };
+            preparation::invalidate(&store, &profile.id, &step.id)
+                .map_err(|error| error.to_string())?;
+            let entry = Attempt::new(
+                project_id.clone(),
+                project.name.clone(),
+                format!("{} · {}", profile.name, step.command),
+                &step.command,
+                &profile.dir,
+                &secrets,
+            );
+            history
+                .start(&store, &entry)
+                .map_err(|error| error.to_string())?;
+            let report = preparation::run_step(&supervisor, &profile, step);
+            let (status, output, gap) = match report {
+                Ok(report) => report,
+                Err(message) => (ProcState::Failed { code: None }, message, false),
+            };
+            history
+                .finish(&store, &entry.id, &status, output, gap, &secrets)
+                .map_err(|error| error.to_string())?;
+            if matches!(status, ProcState::Stopped) {
+                return Err("Preparation was stopped.".to_string());
+            }
+            previous = matches!(status, ProcState::Completed { code: 0 });
+            if previous {
+                preparation::record_success(&store, &profile.id, &step.id, &signature)
+                    .map_err(|error| error.to_string())?;
+            } else if step.required {
+                return Err(format!(
+                    "Preparation step {} failed. Open Runs to see its output.",
+                    step.command
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await;
+    preparing.lock().remove(&work_id);
+    result.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn save_profile(
     state: tauri::State<'_, AppState>,
     project_id: String,
     name: String,
     dir: String,
     command: String,
     args: Vec<String>,
+    readiness: Option<Readiness>,
+    steps: Option<Vec<benchport_core::Step>>,
+    env: Option<Environment>,
+    secret_env: Option<Environment>,
 ) -> Result<RunProfile, String> {
-    let profile = RunProfile::new(Id::from_string(project_id), name, dir, command, args);
-    state
-        .store
-        .upsert_profile(&profile)
-        .map_err(|e| e.to_string())?;
-    Ok(profile)
+    if let Some(check) = &readiness {
+        check.validate()?;
+    }
+    let mut profile = RunProfile::new(Id::from_string(project_id), name, dir, command, args);
+    profile.readiness = readiness;
+    profile.env = env.unwrap_or_default();
+    let secret_env = secret_env.unwrap_or_default();
+    verify_environment(&profile.env)?;
+    verify_environment(&secret_env)?;
+    if secret_env.keys().any(|key| profile.env.contains_key(key)) {
+        return Err("Define an environment variable only once.".into());
+    }
+    profile.steps = steps.unwrap_or_default();
+    if profile.steps.len() > 20 {
+        return Err("A profile can contain up to 20 preparation steps.".into());
+    }
+    for step in &mut profile.steps {
+        preparation::verify_step(step)?;
+        step.id = Id::new();
+    }
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        if secret_env.is_empty() {
+            store
+                .upsert_profile(&profile)
+                .map_err(|error| error.to_string())?;
+            return Ok(profile);
+        }
+        let entry = keyring_entry(&profile.id)?;
+        let secret = serde_json::to_string(&secret_env).map_err(|error| error.to_string())?;
+        entry
+            .set_password(&secret)
+            .map_err(|_| "Unlock the system credential store before saving secrets.".to_owned())?;
+        let result = store
+            .upsert_profile(&profile)
+            .and_then(|()| store.mark_profile_secret(&profile.id));
+        if let Err(error) = result {
+            let _ = store.delete_profile(&profile.id);
+            let _ = entry.delete_credential();
+            return Err(error.to_string());
+        }
+        Ok(profile)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 fn delete_profile(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    state
-        .store
-        .delete_profile(&Id::from_string(id))
-        .map_err(|e| e.to_string())
+    let id = Id::from_string(id);
+    erase_profile_secret(&state.store, &id)?;
+    state.store.delete_profile(&id).map_err(|e| e.to_string())
 }
 
 /// List all groups (P03).
@@ -257,6 +808,14 @@ fn create_group(
 }
 
 /// Delete a group; its projects and their state are preserved (A03).
+#[tauri::command]
+fn update_group(state: tauri::State<'_, AppState>, group: Group) -> Result<(), String> {
+    state
+        .store
+        .upsert_group(&group)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn delete_group(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     state
@@ -302,6 +861,363 @@ fn project_groups(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn inspect_runtime(
+    dir: String,
+    env: Option<BTreeMap<String, String>>,
+) -> Result<benchport_core::runtime::RuntimeReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        benchport_core::runtime::inspect(&dir, &env.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn dependencies(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<benchport_core::Dependency>, String> {
+    state
+        .store
+        .dependencies()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_dependencies(
+    state: tauri::State<'_, AppState>,
+    consumer: Id,
+    providers: Vec<Id>,
+) -> Result<(), String> {
+    state
+        .store
+        .set_dependencies(consumer, providers)
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Serialize)]
+struct OrderedProfile {
+    profile: Id,
+    waits_on: Vec<Id>,
+}
+
+#[tauri::command]
+fn launch_order(
+    state: tauri::State<'_, AppState>,
+    profiles: Vec<Id>,
+) -> Result<Vec<OrderedProfile>, String> {
+    let plan = state
+        .store
+        .launch_order(&profiles)
+        .map_err(|error| error.to_string())?;
+    Ok(plan
+        .into_iter()
+        .map(|step| OrderedProfile {
+            profile: step.profile,
+            waits_on: step.waits_on,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<SavedSession>, String> {
+    state.store.sessions().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_session(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    profiles: Vec<Id>,
+) -> Result<SavedSession, String> {
+    state
+        .store
+        .save_session(name, profiles)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_session(state: tauri::State<'_, AppState>, id: Id) -> Result<(), String> {
+    state
+        .store
+        .delete_session(&id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn inspect_recipe(path: String) -> Result<Recipe, String> {
+    let path = Path::new(&path);
+    let meta = path.metadata().map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return Err("Select a recipe JSON file under 256 KiB.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let recipe: Recipe = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    recipe.validate()?;
+    Ok(recipe)
+}
+
+#[tauri::command]
+fn import_recipe(
+    state: tauri::State<'_, AppState>,
+    recipe: Recipe,
+    project_id: String,
+) -> Result<RunProfile, String> {
+    let project = state
+        .store
+        .list_projects()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.id.as_str() == project_id && item.origin_kind == OriginKind::Folder)
+        .ok_or_else(|| "Choose a registered folder project.".to_owned())?;
+    if !Path::new(&project.local_ref).is_dir() {
+        return Err("Locate the project folder before importing.".into());
+    }
+    let profile = recipe.into_profile(project.id, project.local_ref)?;
+    state
+        .store
+        .upsert_profile(&profile)
+        .map_err(|error| error.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+fn export_recipe(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    profile_id: String,
+    path: String,
+) -> Result<(), String> {
+    let mut profile = state
+        .store
+        .list_profiles(&Id::from_string(project_id))
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.id.as_str() == profile_id)
+        .ok_or_else(|| "Profile no longer exists.".to_owned())?;
+    profile
+        .env
+        .extend(load_profile_secret(&state.store, &profile.id)?);
+    let recipe = Recipe::from_profile(&profile)?;
+    let bytes = serde_json::to_vec_pretty(&recipe).map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|error| error.to_string())
+}
+
+fn address_matches(input: &str, expected: std::net::IpAddr) -> bool {
+    input
+        .split('/')
+        .next()
+        .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+        == Some(expected)
+}
+
+#[tauri::command]
+async fn grant_preview(
+    state: tauri::State<'_, AppState>,
+    options: preview::GrantOptions,
+) -> Result<preview::GrantSummary, String> {
+    if options.host.is_loopback()
+        || options.host.is_unspecified()
+        || options.host.is_multicast()
+        || options.peer.is_loopback()
+        || options.peer.is_unspecified()
+        || options.peer.is_multicast()
+        || options.host == options.peer
+    {
+        return Err("Choose distinct, observed host and peer VPN addresses.".into());
+    }
+    let provider = options.provider;
+    let observed = tauri::async_runtime::spawn_blocking(move || vpn::inspect(provider))
+        .await
+        .map_err(|error| error.to_string())?;
+    let network = observed.networks.iter().find(|network| {
+        network.id == options.network_id
+            && matches!(network.status.as_str(), "Connected" | "Running" | "OK")
+            && network
+                .addresses
+                .iter()
+                .any(|ip| address_matches(ip, options.host))
+    });
+    if network.is_none()
+        || !observed.peers.iter().any(|peer| {
+            peer.addresses
+                .iter()
+                .any(|ip| address_matches(ip, options.peer))
+        })
+    {
+        return Err("The VPN client has not verified these addresses for private sharing.".into());
+    }
+    let front = run_readiness(state.clone(), options.front_run_id.to_string())
+        .await?
+        .filter(|status| status.ready)
+        .ok_or_else(|| "The frontend run must be ready before sharing.".to_owned())?;
+    let api = match &options.api_run_id {
+        Some(id) => Some(
+            run_readiness(state.clone(), id.to_string())
+                .await?
+                .filter(|status| status.ready)
+                .ok_or_else(|| "The API run must be ready before sharing.".to_owned())?
+                .port,
+        ),
+        None => None,
+    };
+    state
+        .previews
+        .grant(options, front.port, api, Arc::downgrade(&state.supervisor))
+        .await
+}
+
+#[tauri::command]
+fn list_previews(state: tauri::State<'_, AppState>) -> Vec<preview::GrantSummary> {
+    state.previews.list()
+}
+
+#[tauri::command]
+fn revoke_preview(state: tauri::State<'_, AppState>, id: Id) {
+    state.previews.revoke(&id);
+}
+
+#[tauri::command]
+async fn vpn_status(provider: vpn::Provider) -> Result<vpn::VpnStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || vpn::inspect(provider))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn change_vpn(provider: vpn::Provider, connect: bool, target: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || vpn::change(provider, connect, &target))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn tray_is_supported() -> bool {
+    if cfg!(target_os = "linux") {
+        return std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.NameHasOwner",
+                "org.kde.StatusNotifierWatcher",
+            ])
+            .output()
+            .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"(true,"));
+    }
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let show = MenuItem::with_id(app, "show", "Open Benchport", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Benchport", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("benchport")
+        .menu(&menu)
+        .tooltip("Benchport");
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.on_menu_event(|app, event| match event.id().as_ref() {
+        "show" => show_main_window(app),
+        "quit" => request_quit(app.clone()),
+        _ => (),
+    })
+    .build(app)?;
+    Ok(())
+}
+
+fn quit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    for id in state.supervisor.active_ids() {
+        let _ = state.supervisor.stop(&id);
+    }
+    for (id, run) in state.tracked.lock().iter_mut() {
+        if let Some(status) = state.supervisor.state(id) {
+            if let Err(error) = archive_run(
+                &state.history,
+                &state.store,
+                &state.supervisor,
+                id,
+                run,
+                &status,
+            ) {
+                eprintln!("Benchport history: {error}");
+            }
+        }
+    }
+    app.exit(0);
+}
+
+fn request_quit(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if state.confirming_quit.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let active = state.supervisor.active_ids();
+    if active.is_empty() {
+        quit(&app);
+        return;
+    }
+    let tracked = state.tracked.lock();
+    let runs: Vec<_> = active
+        .iter()
+        .map(|id| {
+            tracked
+                .get(id)
+                .map(|run| format!("• {} · {}", run.context.project, run.context.profile))
+                .unwrap_or_else(|| "• Local execution".to_string())
+        })
+        .collect();
+    drop(tracked);
+    let handle = app.clone();
+    app.dialog()
+        .message(format!(
+            "Quit Benchport and stop these managed runs?\n\n{}",
+            runs.join("\n")
+        ))
+        .title("Quit Benchport")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit Benchport".into(),
+            "Cancel".into(),
+        ))
+        .show(move |confirmed| {
+            if confirmed {
+                quit(&handle);
+            } else {
+                handle
+                    .state::<AppState>()
+                    .confirming_quit
+                    .store(false, Ordering::Release);
+            }
+        });
+}
+
+#[tauri::command]
+fn quit_benchport(app: tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || request_quit(handle));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -333,8 +1249,64 @@ pub fn run() {
                 Store::open(&db_path.to_string_lossy()).expect("open benchport catalog database"),
             );
 
-            app.manage(AppState { supervisor, store });
+            let history = Arc::new(History::open(data_dir.join("spool"), &store)?);
+            let tracked = Arc::new(Mutex::new(HashMap::<Id, TrackedRun>::new()));
+            {
+                let store = Arc::clone(&store);
+                let history = Arc::clone(&history);
+                let supervisor = Arc::downgrade(&supervisor);
+                let tracked = Arc::clone(&tracked);
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let Some(supervisor) = supervisor.upgrade() else {
+                        break;
+                    };
+                    for (id, run) in tracked.lock().iter_mut() {
+                        if run.attempt.is_none() {
+                            continue;
+                        }
+                        let Some(status) = supervisor.state(id) else {
+                            continue;
+                        };
+                        if matches!(status, ProcState::Starting | ProcState::Running) {
+                            continue;
+                        }
+                        // Give the PTY reader a chance to deliver its trailing bytes after exit.
+                        if run.observed_exit.get_or_insert_with(Instant::now).elapsed()
+                            < Duration::from_millis(250)
+                        {
+                            continue;
+                        }
+                        if let Err(error) =
+                            archive_run(&history, &store, &supervisor, id, run, &status)
+                        {
+                            eprintln!("Benchport history: {error}");
+                        }
+                    }
+                });
+            }
+            let tray_available = tray_is_supported() && setup_tray(app.handle()).is_ok();
+            app.manage(AppState {
+                supervisor,
+                store,
+                history,
+                previews: preview::Previews::default(),
+                tracked,
+                preparing: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                confirming_quit: AtomicBool::new(false),
+                tray_available,
+            });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle();
+                if app.state::<AppState>().tray_available && window.hide().is_ok() {
+                    return;
+                }
+                request_quit(app.clone());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             detect_commands,
@@ -344,20 +1316,44 @@ pub fn run() {
             send_input,
             resize_run,
             run_state,
+            run_readiness,
+            replay_output,
             sample_run,
+            list_attempts,
+            attempt_output,
             list_projects,
             add_project,
+            scan_project_root,
+            open_installed_app,
             remove_project,
             locate_project,
             list_profiles,
             save_profile,
+            prepare_profile,
             delete_profile,
             list_groups,
             create_group,
             delete_group,
+            update_group,
             assign_project_to_group,
             remove_project_from_group,
             project_groups,
+            quit_benchport,
+            vpn_status,
+            change_vpn,
+            grant_preview,
+            list_previews,
+            revoke_preview,
+            inspect_recipe,
+            import_recipe,
+            export_recipe,
+            inspect_runtime,
+            dependencies,
+            set_dependencies,
+            launch_order,
+            list_sessions,
+            save_session,
+            delete_session,
         ])
         .run(tauri::generate_context!())
         .expect("error while running benchport");

@@ -6,20 +6,29 @@
 //! these modules to IPC, the window and the OS adapters.
 
 pub mod compat;
+pub mod discovery;
 pub mod domain;
+pub mod history;
 pub mod id;
 pub mod metrics;
 pub mod persistence;
 pub mod planner;
+pub mod preparation;
 pub mod process;
+pub mod readiness;
+pub mod recipe;
+pub mod runtime;
+pub mod sessions;
 pub mod supervisor;
 
 pub use compat::CompatKey;
 pub use domain::OriginKind;
 pub use domain::{Dependency, Group, Project, RunProfile, Step, StepCondition};
+pub use history::{Attempt, History};
 pub use id::Id;
 pub use metrics::{Sample, Sampler};
 pub use persistence::{Store, StoreError};
 pub use planner::{build_plan, PlanError, PlanStep, StepAction};
 pub use process::{ManagedProcess, OutputEvent, ProcError, ProcState, SpawnSpec};
+pub use readiness::Readiness;
 pub use supervisor::{OutputSink, Supervisor};

@@ -21,8 +21,12 @@ export function listProjects(): Promise<Project[]> {
 }
 
 /** Register and persist a project folder. */
-export function addProject(path: string, name: string): Promise<Project> {
-  return invoke("add_project", { path, name });
+export function addProject(path: string, name: string, originKind: Project["origin_kind"] = "folder"): Promise<Project> {
+  return invoke("add_project", { path, name, originKind });
+}
+
+export function openInstalledApp(id: string): Promise<void> {
+  return invoke("open_installed_app", { id });
 }
 
 /** Remove a project from the catalog (its files are untouched). */
@@ -35,6 +39,37 @@ export function locateProject(id: string, newRef: string): Promise<void> {
   return invoke("locate_project", { id, newRef });
 }
 
+export interface Readiness {
+  port: number;
+  marker: string;
+  http_path: string | null;
+  port_variable: string | null;
+}
+
+export interface ReadinessStatus {
+  port: number;
+  ready: boolean;
+  method: string;
+}
+
+export function runReadiness(runId: string): Promise<ReadinessStatus | null> {
+  return invoke("run_readiness", { runId });
+}
+
+export interface Step {
+  id: string;
+  position: number;
+  command: string;
+  args: string[];
+  files: string[];
+  condition: "always" | "first_run" | "file_changed" | "previous_succeeded";
+  required: boolean;
+}
+
+export function prepareProfile(projectId: string, profileId: string, skipOptional: boolean): Promise<void> {
+  return invoke("prepare_profile", { projectId, profileId, skipOptional });
+}
+
 export interface RunProfile {
   id: string;
   project_id: string;
@@ -44,7 +79,8 @@ export interface RunProfile {
   command: string;
   args: string[];
   env: Record<string, string>;
-  steps: unknown[];
+  steps: Step[];
+  readiness: Readiness | null;
 }
 
 /** List a project's saved run profiles. */
@@ -55,6 +91,10 @@ export function listProfiles(projectId: string): Promise<RunProfile[]> {
 /** Save a named run profile for a project. */
 export function saveProfile(args: {
   projectId: string;
+  readiness?: Readiness;
+  steps?: Step[];
+  env?: Record<string, string>;
+  secretEnv?: Record<string, string>;
   name: string;
   dir: string;
   command: string;
@@ -62,6 +102,10 @@ export function saveProfile(args: {
 }): Promise<RunProfile> {
   return invoke("save_profile", {
     projectId: args.projectId,
+    readiness: args.readiness ?? null,
+    steps: args.steps ?? null,
+    env: args.env ?? null,
+    secretEnv: args.secretEnv ?? null,
     name: args.name,
     dir: args.dir,
     command: args.command,
@@ -78,6 +122,12 @@ export interface Group {
   id: string;
   name: string;
   color: string | null;
+  description: string;
+  icon: string;
+  parent: string | null;
+  pinned: boolean;
+  position: number;
+  favorite_session: string | null;
 }
 
 export function listGroups(): Promise<Group[]> {
@@ -87,6 +137,8 @@ export function listGroups(): Promise<Group[]> {
 export function createGroup(name: string, color: string | null): Promise<Group> {
   return invoke("create_group", { name, color });
 }
+
+export const updateGroup = (group: Group) => invoke<void>("update_group", { group });
 
 export function deleteGroup(id: string): Promise<void> {
   return invoke("delete_group", { id });
@@ -107,6 +159,7 @@ export function projectGroups(projectId: string): Promise<string[]> {
 
 export interface OutputEvent {
   seq: number;
+  timestamp_ms: number;
   combined: boolean;
   text: string;
 }
@@ -127,8 +180,11 @@ export function startRun(args: {
   cwd: string;
   rows: number;
   cols: number;
+  env?: Record<string, string>;
+  readiness?: Readiness;
+  context?: { project_id: string; project: string; profile: string; profile_id?: string };
 }): Promise<string> {
-  return invoke("start_run", { ...args, env: null });
+  return invoke("start_run", { ...args, env: args.env ?? null, readiness: args.readiness ?? null });
 }
 
 export function stopRun(runId: string): Promise<void> {
@@ -163,3 +219,147 @@ export function sampleRun(runId: string): Promise<Sample | null> {
 export function onOutput(cb: (payload: OutputPayload) => void): Promise<UnlistenFn> {
   return listen<OutputPayload>("benchport://output", (e) => cb(e.payload));
 }
+
+export type RunState =
+  | { state: "starting" | "running" | "stopped" }
+  | { state: "completed" | "failed"; detail: { code: number | null } };
+
+export function getRunState(runId: string): Promise<RunState | null> {
+  return invoke("run_state", { runId });
+}
+
+export function replayOutput(runId: string): Promise<[OutputEvent[], boolean] | null> {
+  return invoke("replay_output", { runId });
+}
+
+
+export interface Attempt {
+  id: string;
+  project_id: string;
+  project: string;
+  profile: string;
+  command: string;
+  directory: string;
+  started_ms: number;
+  status: string;
+  exit_code: number | null;
+  truncated: boolean;
+}
+
+export function listAttempts(): Promise<Attempt[]> {
+  return invoke("list_attempts");
+}
+
+export function attemptOutput(id: string): Promise<string | null> {
+  return invoke("attempt_output", { id });
+}
+
+export function quitBenchport(): Promise<void> {
+  return invoke("quit_benchport");
+}
+
+
+export interface Candidate {
+  path: string;
+  name: string;
+  root: boolean;
+  manifests: string[];
+}
+
+export function scanProjectRoot(path: string): Promise<Candidate[]> {
+  return invoke("scan_project_root", { path });
+}
+
+
+export type Provider = "netbird" | "zerotier" | "headscale";
+
+export interface VpnStatus {
+  availability: string;
+  host_status: string | null;
+  networks: { id: string; name: string; status: string; addresses: string[] }[];
+  peers: { id: string; name: string; online: boolean | null; addresses: string[]; last_seen: string | null }[];
+}
+
+export function vpnStatus(provider: Provider): Promise<VpnStatus> {
+  return invoke("vpn_status", { provider });
+}
+
+export function changeVpn(provider: Provider, connect: boolean, target: string): Promise<void> {
+  return invoke("change_vpn", { provider, connect, target });
+}
+
+
+export interface Recipe {
+  version: number;
+  name: string;
+  stack: string;
+  source: string;
+  command: string;
+  args: string[];
+  steps: Omit<Step, "id" | "position">[];
+  readiness: Readiness | null;
+}
+
+export function inspectRecipe(path: string): Promise<Recipe> {
+  return invoke("inspect_recipe", { path });
+}
+export function importRecipe(recipe: Recipe, projectId: string): Promise<RunProfile> {
+  return invoke("import_recipe", { recipe, projectId });
+}
+export function exportRecipe(projectId: string, profileId: string, path: string): Promise<void> {
+  return invoke("export_recipe", { projectId, profileId, path });
+}
+
+
+export interface SavedSession {
+  id: string;
+  name: string;
+  profiles: string[];
+}
+export interface Dependency {
+  consumer_profile: string;
+  provider_profile: string;
+}
+export interface OrderedProfile {
+  profile: string;
+  waits_on: string[];
+}
+export const listDependencies = () => invoke<Dependency[]>("dependencies");
+export const setDependencies = (consumer: string, providers: string[]) =>
+  invoke<void>("set_dependencies", { consumer, providers });
+export const launchOrder = (profiles: string[]) => invoke<OrderedProfile[]>("launch_order", { profiles });
+export const listSessions = () => invoke<SavedSession[]>("list_sessions");
+export const saveSession = (name: string, profiles: string[]) => invoke<SavedSession>("save_session", { name, profiles });
+export const deleteSession = (id: string) => invoke<void>("delete_session", { id });
+
+
+export interface RuntimeReport {
+  project: { version: string; source: string } | null;
+  tools: { name: string; executable: string | null; version: string | null; required: string | null }[];
+}
+
+export const inspectRuntime = (dir: string, env?: Record<string, string>) =>
+  invoke<RuntimeReport>("inspect_runtime", { dir, env: env ?? null });
+
+
+export interface PreviewGrant {
+  id: string;
+  url: string;
+  qr_svg: string;
+  peer: string;
+  expires_ms: number;
+  front_run_id: string;
+  api_run_id: string | null;
+}
+
+export const listPreviews = () => invoke<PreviewGrant[]>("list_previews");
+export const revokePreview = (id: string) => invoke<void>("revoke_preview", { id });
+export const grantPreview = (options: {
+  provider: Provider;
+  network_id: string;
+  host: string;
+  peer: string;
+  front_run_id: string;
+  api_run_id: string | null;
+  minutes: number;
+}) => invoke<PreviewGrant>("grant_preview", { options });

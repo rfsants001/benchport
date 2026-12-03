@@ -1,69 +1,151 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
-import { onOutput, resizeRun, sendInput } from "../api";
+import { onOutput, replayOutput, resizeRun, sendInput, type OutputEvent } from "../api";
 
-/**
- * Live terminal bound to a single run. Output arrives as tagged events from the
- * core supervisor; keystrokes are forwarded to the owning process (P11). The
- * component filters events to its own `runId` so Split panels stay independent.
- */
-export function TerminalView({ runId }: { runId: string }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+interface Props {
+  runId: string;
+  label: string;
+  interactive: boolean;
+  onOutputEvent: (event: OutputEvent) => void;
+  onOutputGap: () => void;
+}
+
+export function TerminalView({ runId, label, interactive, onOutputEvent, onOutputGap }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const terminalRef = useRef<Terminal>();
+  const searchRef = useRef<SearchAddon>();
+  const inputEnabled = useRef(interactive);
+  const outputHandlers = useRef({ onOutputEvent, onOutputGap });
+  useEffect(() => {
+    outputHandlers.current = { onOutputEvent, onOutputGap };
+  }, [onOutputEvent, onOutputGap]);
+  const [query, setQuery] = useState("");
+  const [match, setMatch] = useState<boolean>();
+  const [following, setFollowing] = useState(true);
+  const [outputError, setOutputError] = useState("");
+  const [gap, setGap] = useState(false);
 
   useEffect(() => {
-    if (!hostRef.current) return;
+    inputEnabled.current = interactive;
+  }, [interactive]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
     const term = new Terminal({
       convertEol: true,
       fontFamily: '"Adwaita Mono", ui-monospace, monospace',
       fontSize: 13,
-      theme: {
-        background:
-          getComputedStyle(document.documentElement).getPropertyValue("--term-bg").trim() || "#201f28",
-        foreground:
-          getComputedStyle(document.documentElement).getPropertyValue("--term-text").trim() || "#f0e9d8",
-      },
+      scrollback: 5000,
     });
+    terminalRef.current = term;
     const fit = new FitAddon();
+    const search = new SearchAddon();
+    searchRef.current = search;
     term.loadAddon(fit);
-    term.open(hostRef.current);
-    fit.fit();
-
-    const doResize = () => {
-      try {
-        fit.fit();
-        resizeRun(runId, term.rows, term.cols).catch(() => {});
-      } catch {
-        /* element not measurable yet */
-      }
+    term.loadAddon(search);
+    term.open(host);
+    const updateTheme = () => {
+      const style = getComputedStyle(document.documentElement);
+      term.options.theme = {
+        background: style.getPropertyValue("--term-bg").trim(),
+        foreground: style.getPropertyValue("--term-text").trim(),
+      };
     };
-    doResize();
-    const ro = new ResizeObserver(doResize);
-    ro.observe(hostRef.current);
+    updateTheme();
+    const theme = new MutationObserver(updateTheme);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-    // Forward keystrokes to the owning process only.
-    const dataSub = term.onData((data) => {
-      sendInput(runId, data).catch(() => {});
+    const resize = new ResizeObserver(() => {
+      if (!host.clientWidth || !host.clientHeight) return;
+      fit.fit();
+      void resizeRun(runId, term.rows, term.cols).catch(() => {});
     });
+    resize.observe(host);
+    const input = term.onData((data) => {
+      if (inputEnabled.current) void sendInput(runId, data).catch((cause) => setOutputError(String(cause)));
+    });
+    const syncScroll = () => setFollowing(term.buffer.active.viewportY === term.buffer.active.baseY);
+    const scroll = term.onScroll(syncScroll);
 
-    // Display output tagged for this run.
-    let unlisten: (() => void) | undefined;
-    onOutput((payload) => {
-      if (payload.run_id === runId) {
-        term.write(payload.event.text);
+    let disposed = false;
+    let loading = true;
+    let cursor = 0;
+    let unsubscribe: (() => void) | undefined;
+    const pending: OutputEvent[] = [];
+    function write(event: OutputEvent) {
+      if (event.seq <= cursor) return;
+      cursor = event.seq;
+      outputHandlers.current.onOutputEvent(event);
+      term.write(event.text, syncScroll);
+    }
+    async function connect() {
+      try {
+        const stop = await onOutput((payload) => {
+          if (disposed || payload.run_id !== runId) return;
+          if (loading) pending.push(payload.event);
+          else write(payload.event);
+        });
+        if (disposed) return stop();
+        unsubscribe = stop;
+        const replay = await replayOutput(runId);
+        if (disposed) return;
+        if (replay) {
+          const [events, truncated] = replay;
+          setGap(truncated);
+          if (truncated) outputHandlers.current.onOutputGap();
+          pending.push(...events);
+        }
+      } catch (cause) {
+        if (!disposed) setOutputError(String(cause));
       }
-    }).then((fn) => {
-      unlisten = fn;
-    });
+      if (disposed) return;
+      pending.sort((left, right) => left.seq - right.seq).forEach(write);
+      pending.length = 0;
+      loading = false;
+    }
+    void connect();
 
     return () => {
-      dataSub.dispose();
-      ro.disconnect();
-      unlisten?.();
+      disposed = true;
+      unsubscribe?.();
+      theme.disconnect();
+      resize.disconnect();
+      input.dispose();
+      scroll.dispose();
+      terminalRef.current = undefined;
+      searchRef.current = undefined;
       term.dispose();
     };
   }, [runId]);
 
-  return <div ref={hostRef} style={{ width: "100%", height: "100%" }} />;
+  function find(text: string) {
+    setQuery(text);
+    if (!text) {
+      searchRef.current?.clearDecorations();
+      terminalRef.current?.clearSelection();
+      setMatch(undefined);
+      return;
+    }
+    setMatch(searchRef.current?.findNext(text));
+  }
+
+  return (
+    <div className="terminal-chassis">
+      <form className="terminal-toolbar" onSubmit={(event) => { event.preventDefault(); find(query); }}>
+        <strong>Terminal</strong>
+        <input type="search" aria-label={"Find in " + label + " output"} placeholder="Find in output…" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <button disabled={!query}>Find next</button>
+      </form>
+      {(outputError || gap) && <p className="terminal-note" role="status">{outputError || "Earlier output has expired from the scrollback."}</p>}
+      <div className="terminal-host" ref={hostRef} role="group" aria-label={label + " terminal"} />
+      <div className="terminal-toolbar terminal-footer">
+        <span>{match === false ? "No match" : following ? "Following output" : "Scroll paused"}</span>
+        <button onClick={() => { terminalRef.current?.scrollToBottom(); setMatch(undefined); }}>↓ Jump to latest</button>
+      </div>
+    </div>
+  );
 }

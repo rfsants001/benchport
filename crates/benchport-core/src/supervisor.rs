@@ -124,6 +124,32 @@ impl Supervisor {
             .map(|e| e.process.replay_from(cursor))
     }
 
+    pub fn forget_finished(&self, id: &Id) {
+        let mut entries = self.entries.lock();
+        if entries.get(id).is_some_and(|entry| {
+            !matches!(
+                entry.process.state(),
+                ProcState::Starting | ProcState::Running
+            )
+        }) {
+            entries.remove(id);
+        }
+    }
+
+    pub fn active_ids(&self) -> Vec<Id> {
+        self.entries
+            .lock()
+            .iter()
+            .filter(|(_, entry)| {
+                matches!(
+                    entry.process.state(),
+                    ProcState::Starting | ProcState::Running
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Number of tracked runs (used by tray "N active" and tests).
     pub fn len(&self) -> usize {
         self.entries.lock().len()

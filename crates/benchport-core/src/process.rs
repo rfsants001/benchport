@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Observable lifecycle of a managed process (a subset relevant to one process;
 /// readiness/`Ready` is layered on top by the supervisor).
@@ -37,6 +38,7 @@ pub enum ProcState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputEvent {
     pub seq: u64,
+    pub timestamp_ms: u64,
     /// Combined PTY stream (stdout+stderr are merged by the PTY). Marked so the
     /// UI can label it a combined channel (T06).
     pub combined: bool,
@@ -65,6 +67,10 @@ impl OutputBuffer {
     fn push(&mut self, text: String) -> OutputEvent {
         let ev = OutputEvent {
             seq: self.next_seq,
+            timestamp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
             combined: true,
             text,
         };

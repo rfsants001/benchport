@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -77,14 +77,31 @@ impl Store {
     /// Create tables if missing and record the schema version. Idempotent, so
     /// an interrupted first run simply re-runs it on next open.
     fn migrate(&self) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE IF NOT EXISTS meta (
-                 key   TEXT PRIMARY KEY,
-                 value TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS projects (
+        use rusqlite::OptionalExtension;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )?;
+        let version = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(version) = version {
+            let version = version
+                .parse::<i64>()
+                .map_err(|_| StoreError::Db("Catalog schema version is invalid.".into()))?;
+            if version > SCHEMA_VERSION {
+                return Err(StoreError::Db(format!(
+                    "Catalog requires a newer Benchport version (schema {version})."
+                )));
+            }
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS projects (
                  id          TEXT PRIMARY KEY,
                  origin_kind TEXT NOT NULL,
                  local_ref   TEXT NOT NULL,
@@ -114,14 +131,67 @@ impl Store {
                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
                  FOREIGN KEY(group_id)   REFERENCES groups(id)   ON DELETE CASCADE
              );
-             COMMIT;",
+             CREATE TABLE IF NOT EXISTS profile_options (
+                 profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 steps_json TEXT NOT NULL,
+                 readiness_json TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS profile_secrets (
+                 profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE
+             );
+             CREATE TABLE IF NOT EXISTS profile_dependencies (
+                 consumer TEXT NOT NULL REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 provider TEXT NOT NULL REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 PRIMARY KEY (consumer, provider)
+             );
+             CREATE TABLE IF NOT EXISTS saved_sessions (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS session_profiles (
+                 session_id TEXT NOT NULL REFERENCES saved_sessions(id) ON DELETE CASCADE,
+                 profile_id TEXT NOT NULL REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 PRIMARY KEY (session_id, profile_id)
+             );
+             CREATE TABLE IF NOT EXISTS group_options (
+                 group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+                 description TEXT NOT NULL,
+                 icon TEXT NOT NULL,
+                 parent TEXT REFERENCES groups(id) ON DELETE SET NULL,
+                 pinned INTEGER NOT NULL,
+                 position INTEGER NOT NULL,
+                 favorite_session TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL
+             );
+             CREATE TABLE IF NOT EXISTS step_success (
+                 profile_id TEXT NOT NULL REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 step_id TEXT NOT NULL,
+                 signature TEXT NOT NULL,
+                 PRIMARY KEY (profile_id, step_id)
+             );
+             CREATE TABLE IF NOT EXISTS attempts (
+                 id          TEXT PRIMARY KEY,
+                 project_id  TEXT NOT NULL,
+                 project     TEXT NOT NULL,
+                 profile     TEXT NOT NULL,
+                 command     TEXT NOT NULL,
+                 directory   TEXT NOT NULL,
+                 started_ms  INTEGER NOT NULL,
+                 status      TEXT NOT NULL,
+                 exit_code   INTEGER,
+                 truncated   INTEGER NOT NULL DEFAULT 0
+             );",
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![SCHEMA_VERSION.to_string()],
         )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn history_conn(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        self.conn.lock()
     }
 
     pub fn schema_version(&self) -> Result<i64> {
@@ -198,13 +268,17 @@ impl Store {
     }
 
     /// Insert or update a run profile keyed by its stable id (P04). Args and the
-    /// environment map are stored as JSON. Steps are not persisted yet.
+    /// environment map, preparation steps and readiness are stored as JSON.
     pub fn upsert_profile(&self, p: &RunProfile) -> Result<()> {
         let args_json =
             serde_json::to_string(&p.args).map_err(|e| StoreError::Db(e.to_string()))?;
         let env_json = serde_json::to_string(&p.env).map_err(|e| StoreError::Db(e.to_string()))?;
-        let conn = self.conn.lock();
-        conn.execute(
+        let steps = serde_json::to_string(&p.steps).map_err(|e| StoreError::Db(e.to_string()))?;
+        let readiness =
+            serde_json::to_string(&p.readiness).map_err(|e| StoreError::Db(e.to_string()))?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO run_profiles(id, project_id, name, revision, dir, command, args_json, env_json)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
@@ -221,6 +295,12 @@ impl Store {
                 env_json,
             ],
         )?;
+        tx.execute(
+            "INSERT INTO profile_options(profile_id, steps_json, readiness_json) VALUES(?1, ?2, ?3)
+             ON CONFLICT(profile_id) DO UPDATE SET steps_json = excluded.steps_json, readiness_json = excluded.readiness_json",
+            params![p.id.as_str(), steps, readiness],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -228,8 +308,8 @@ impl Store {
     pub fn list_profiles(&self, project_id: &Id) -> Result<Vec<RunProfile>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, project_id, name, revision, dir, command, args_json, env_json
-             FROM run_profiles WHERE project_id = ?1 ORDER BY name",
+            "SELECT p.id, p.project_id, p.name, p.revision, p.dir, p.command, p.args_json, p.env_json, o.steps_json, o.readiness_json
+             FROM run_profiles p LEFT JOIN profile_options o ON o.profile_id = p.id WHERE p.project_id = ?1 ORDER BY p.name",
         )?;
         let rows = stmt.query_map(params![project_id.as_str()], |row| {
             let args_json: String = row.get(6)?;
@@ -245,7 +325,14 @@ impl Store {
                 command: row.get(5)?,
                 args,
                 env,
-                steps: Vec::new(),
+                steps: row
+                    .get::<_, Option<String>>(8)?
+                    .and_then(|value| serde_json::from_str(&value).ok())
+                    .unwrap_or_default(),
+                readiness: row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|value| serde_json::from_str(&value).ok())
+                    .flatten(),
             })
         })?;
         let mut out = Vec::new();
@@ -253,6 +340,22 @@ impl Store {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn mark_profile_secret(&self, profile: &Id) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT OR IGNORE INTO profile_secrets(profile_id) VALUES(?1)",
+            [profile.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn profile_has_secrets(&self, profile: &Id) -> Result<bool> {
+        Ok(self.conn.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM profile_secrets WHERE profile_id = ?1)",
+            [profile.as_str()],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn delete_profile(&self, id: &Id) -> Result<()> {
@@ -266,30 +369,66 @@ impl Store {
 
     /// Insert or update a group (P03).
     pub fn upsert_group(&self, g: &Group) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
+        use rusqlite::OptionalExtension;
+        if g.name.trim().is_empty() {
+            return Err(StoreError::Db("Name the group.".to_owned()));
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut ancestor = g.parent.clone();
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(id) = ancestor {
+            if id == g.id || !visited.insert(id.clone()) {
+                return Err(StoreError::Db("A group cannot contain itself.".to_owned()));
+            }
+            ancestor = tx
+                .query_row(
+                    "SELECT parent FROM group_options WHERE group_id = ?1",
+                    [id.as_str()],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .map(Id::from_string);
+        }
+        tx.execute(
             "INSERT INTO groups(id, name, color) VALUES(?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color",
             params![g.id.as_str(), g.name, g.color],
         )?;
+        tx.execute(
+            "INSERT INTO group_options(group_id, description, icon, parent, pinned, position, favorite_session)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(group_id) DO UPDATE SET description = excluded.description, icon = excluded.icon,
+                parent = excluded.parent, pinned = excluded.pinned, position = excluded.position, favorite_session = excluded.favorite_session",
+            params![g.id.as_str(), g.description, g.icon, g.parent.as_ref().map(Id::as_str), g.pinned,
+                g.position, g.favorite_session.as_ref().map(Id::as_str)],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, name, color FROM groups ORDER BY name")?;
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.name, g.color, o.description, o.icon, o.parent, o.pinned, o.position, o.favorite_session
+             FROM groups g LEFT JOIN group_options o ON o.group_id = g.id
+             ORDER BY coalesce(o.pinned, 0) DESC, coalesce(o.position, 0), g.name"
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok(Group {
                 id: Id::from_string(row.get::<_, String>(0)?),
                 name: row.get(1)?,
                 color: row.get(2)?,
+                description: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                icon: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                parent: row.get::<_, Option<String>>(5)?.map(Id::from_string),
+                pinned: row.get::<_, Option<bool>>(6)?.unwrap_or_default(),
+                position: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
+                favorite_session: row.get::<_, Option<String>>(8)?.map(Id::from_string),
             })
         })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Delete a group. Projects and their state are untouched; only the

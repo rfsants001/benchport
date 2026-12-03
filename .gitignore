@@ -33,3 +33,11 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Local product planning and exported design study
+/docs/
+/01-estudo-de-caso.md
+/02-produto.md
+/03-ux-ui.md
+/04-grupos-e-perfis.md
+/Benchport-estudo-interativo.html

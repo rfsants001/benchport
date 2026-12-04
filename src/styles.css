@@ -283,7 +283,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .run-panel > header { padding: 12px; border-left: 3px solid var(--divider); }
 .run-panel.active > header { border-left-color: var(--accent); }
 .run-panel > footer { padding: 10px; }
-.run-metrics { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; color: var(--text-2); font-size: 12px; }
+.run-metadata { gap: 14px; margin-top: 8px; color: var(--text-2); font-size: 11px; }
+.run-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 13px; }
+.run-plot { min-width: 0; --trace: #aa4b2a; }
+.run-plot.ram { --trace: #24736a; }
+[data-theme="carbon"] .run-plot.cpu { --trace: #ffad65; }
+[data-theme="carbon"] .run-plot.ram { --trace: #79e0b7; }
+.run-plot-heading, .run-plot-axis { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.run-plot-heading { color: var(--text); font-size: 11px; letter-spacing: .1em; }
+.run-plot-heading strong { color: var(--trace); font-size: 17px; letter-spacing: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.run-plot-grid {
+  height: 60px;
+  display: grid;
+  grid-template-columns: repeat(36, minmax(0, 1fr));
+  align-items: end;
+  gap: 2px;
+  margin-top: 5px;
+  background:
+    repeating-linear-gradient(to top, var(--divider) 0 1px, transparent 1px 15px),
+    repeating-linear-gradient(to right, color-mix(in srgb, var(--divider) 50%, transparent) 0 1px, transparent 1px calc(100% / 6));
+}
+.run-plot-column {
+  background: repeating-linear-gradient(to top, transparent 0 1px, var(--trace) 1px 5px);
+  transition: height 160ms ease-out;
+}
+.run-plot-column:last-child { filter: brightness(1.18); }
+.run-plot-axis { padding-top: 4px; color: var(--text-2); font-size: 10px; }
 .run-details { padding: 0 12px 8px; }
 .run-details summary { cursor: pointer; }
 .run-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; }

@@ -335,7 +335,10 @@ export const deleteSession = (id: string) => invoke<void>("delete_session", { id
 
 export interface RuntimeReport {
   project: { version: string; source: string } | null;
-  tools: { name: string; executable: string | null; version: string | null; required: string | null }[];
+  tools: { name: string; key: string; executable: string | null; version: string | null; required: string | null; status: string; setup_version: string | null }[];
+  technologies: { name: string; required: string; installed: string | null; locked: string | null; needs_install: boolean }[];
+  setup_available: boolean;
+  locked_npm: boolean;
 }
 
 export const inspectRuntime = (dir: string, env?: Record<string, string>) =>
@@ -363,3 +366,14 @@ export const grantPreview = (options: {
   api_run_id: string | null;
   minutes: number;
 }) => invoke<PreviewGrant>("grant_preview", { options });
+
+export const importRecipeFromFolder = (recipe: Recipe, folder: string) =>
+  invoke<{ project: Project; profile: RunProfile }>("import_recipe_from_folder", { recipe, folder });
+
+
+export const configureRuntime = (dir: string, env?: Record<string, string>) =>
+  invoke<RuntimeReport>("configure_runtime", { dir, env: env ?? null });
+
+
+export const installLockedPackages = (dir: string, env?: Record<string, string>) =>
+  invoke<RuntimeReport>("install_locked_packages", { dir, env: env ?? null });

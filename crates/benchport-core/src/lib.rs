@@ -18,6 +18,7 @@ pub mod process;
 pub mod readiness;
 pub mod recipe;
 pub mod runtime;
+pub mod runtime_setup;
 pub mod sessions;
 pub mod supervisor;
 
@@ -32,3 +33,5 @@ pub use planner::{build_plan, PlanError, PlanStep, StepAction};
 pub use process::{ManagedProcess, OutputEvent, ProcError, ProcState, SpawnSpec};
 pub use readiness::Readiness;
 pub use supervisor::{OutputSink, Supervisor};
+
+pub mod wsl;

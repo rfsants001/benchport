@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +131,10 @@ impl Store {
                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
                  FOREIGN KEY(group_id)   REFERENCES groups(id)   ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS configured_runtimes (
+                 directory TEXT PRIMARY KEY,
+                 bins_json TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS profile_options (
                  profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE,
                  steps_json TEXT NOT NULL,
@@ -187,6 +191,35 @@ impl Store {
             params![SCHEMA_VERSION.to_string()],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn runtime_bins(&self, directory: &str) -> Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        let value: Option<String> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT bins_json FROM configured_runtimes WHERE directory=?1",
+                [directory],
+                |row| row.get(0),
+            )
+            .optional()?;
+        value
+            .map(|value| {
+                serde_json::from_str(&value).map_err(|error| StoreError::Db(error.to_string()))
+            })
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    pub fn save_runtime_bins(&self, directory: &str, bins: &[String]) -> Result<()> {
+        let value =
+            serde_json::to_string(bins).map_err(|error| StoreError::Db(error.to_string()))?;
+        self.conn.lock().execute(
+            "INSERT INTO configured_runtimes(directory,bins_json) VALUES(?1,?2)
+             ON CONFLICT(directory) DO UPDATE SET bins_json=excluded.bins_json",
+            params![directory, value],
+        )?;
         Ok(())
     }
 

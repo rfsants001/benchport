@@ -13,6 +13,9 @@ pub struct ManifestVersion {
 }
 #[derive(Serialize)]
 pub struct Tool {
+    pub key: String,
+    pub status: String,
+    pub setup_version: Option<String>,
     pub name: String,
     pub executable: Option<String>,
     pub version: Option<String>,
@@ -22,6 +25,44 @@ pub struct Tool {
 pub struct RuntimeReport {
     pub project: Option<ManifestVersion>,
     pub tools: Vec<Tool>,
+    pub technologies: Vec<Technology>,
+    pub setup_available: bool,
+    pub locked_npm: bool,
+}
+
+#[derive(Serialize)]
+pub struct Technology {
+    pub name: String,
+    pub required: String,
+    pub installed: Option<String>,
+    pub locked: Option<String>,
+    pub needs_install: bool,
+}
+
+fn pin(value: &str) -> Option<&str> {
+    let value = value
+        .trim()
+        .trim_start_matches('=')
+        .trim()
+        .trim_start_matches('v');
+    let parts: Vec<_> = value.split('.').collect();
+    (parts.len() <= 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())))
+    .then_some(value)
+}
+
+fn matches_pin(version: &str, wanted: &str) -> bool {
+    version
+        .split_whitespace()
+        .find_map(pin)
+        .is_some_and(|version| {
+            version == wanted
+                || version
+                    .strip_prefix(wanted)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
 }
 
 fn small_file(root: &Path, filename: &str) -> Option<String> {
@@ -101,16 +142,8 @@ fn tool_path(root: &Path, name: &str, environment: &BTreeMap<String, String>) ->
     None
 }
 
-fn version(
-    path: &Path,
-    cwd: &Path,
-    args: &[&str],
-    environment: &BTreeMap<String, String>,
-) -> Option<String> {
-    let mut process = Command::new(path)
-        .args(args)
-        .current_dir(cwd)
-        .envs(environment)
+pub(crate) fn command_output(mut command: Command, timeout: Duration) -> Option<String> {
+    let mut process = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -125,7 +158,7 @@ fn version(
     };
     let stdout = read(Box::new(process.stdout.take()?));
     let stderr = read(Box::new(process.stderr.take()?));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + timeout;
     loop {
         match process.try_wait() {
             Ok(Some(exit)) if exit.success() => break,
@@ -137,17 +170,78 @@ fn version(
             }
         }
     }
+    while !(stdout.is_finished() && stderr.is_finished()) {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let stdout = stdout.join().ok().flatten().unwrap_or_default();
     let stderr = stderr.join().ok().flatten().unwrap_or_default();
-    stdout
+    Some(format!("{stdout}\n{stderr}"))
+}
+
+fn first_line(output: &str) -> Option<String> {
+    let mut lines = output
         .lines()
-        .chain(stderr.lines())
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .filter(|line| !line.is_empty());
+    lines.next().map(str::to_owned)
+}
+
+fn version(
+    path: &Path,
+    cwd: &Path,
+    args: &[&str],
+    environment: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut command = Command::new(path);
+    command.args(args).current_dir(cwd).envs(environment);
+    command_output(command, Duration::from_secs(2))
+        .as_deref()
+        .and_then(first_line)
+}
+
+pub(crate) fn wsl_tool(
+    project: &crate::wsl::Project,
+    tool: &str,
+    environment: &BTreeMap<String, String>,
+) -> Option<String> {
+    let command = project.command(crate::wsl::SHELL, &[
+        "-c", r#"if path=$(command -v "$1") && [ -x "$path" ]; then printf 'benchport-tool:%s\n' "$path"; fi"#,
+        "benchport", tool,
+    ], environment);
+    command_output(command, Duration::from_secs(8))?
+        .lines()
+        .find_map(|line| line.strip_prefix("benchport-tool:"))
+        .filter(|path| path.starts_with('/'))
         .map(str::to_owned)
 }
 
+fn wsl_version(
+    project: &crate::wsl::Project,
+    executable: &str,
+    flag: &str,
+    environment: &BTreeMap<String, String>,
+) -> Option<String> {
+    let command = project.command(
+        crate::wsl::SHELL,
+        &[
+            "-c",
+            r#"printf 'benchport-version:\n'; exec "$@""#,
+            "benchport",
+            executable,
+            flag,
+        ],
+        environment,
+    );
+    let output = command_output(command, Duration::from_secs(8))?;
+    let (_, version) = output.split_once("benchport-version:")?;
+    first_line(version)
+}
+
 pub fn inspect(cwd: &str, environment: &BTreeMap<String, String>) -> Result<RuntimeReport, String> {
+    let wsl = crate::wsl::Project::for_directory(cwd);
     let path = Path::new(cwd);
     if !path.is_dir() {
         return Err("The profile working directory is unavailable.".into());
@@ -181,29 +275,96 @@ pub fn inspect(cwd: &str, environment: &BTreeMap<String, String>) -> Result<Runt
     .into_iter()
     .flatten()
     .next();
+    let node_pin = [".node-version", ".nvmrc"]
+        .iter()
+        .find_map(|file| small_file(path, file).and_then(|value| pin(&value).map(str::to_owned)));
+    let python_pin =
+        small_file(path, ".python-version").and_then(|value| pin(&value).map(str::to_owned));
+    let npm_lock: Option<Value> = std::fs::File::open(path.join("package-lock.json"))
+        .ok()
+        .and_then(|file| serde_json::from_reader(file.take(8 * 1024 * 1024)).ok());
+    let technologies = node
+        .as_ref()
+        .map(|manifest| {
+            let packages = [
+                "react",
+                "@angular/core",
+                "vue",
+                "svelte",
+                "next",
+                "vite",
+                "typescript",
+                "express",
+                "fastify",
+            ];
+            packages
+                .into_iter()
+                .filter_map(|name| {
+                    let required = manifest["dependencies"][name]
+                        .as_str()
+                        .or_else(|| manifest["devDependencies"][name].as_str())?;
+                    let package = format!("node_modules/{name}/package.json");
+                    let installed = small_file(path, &package)
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                        .and_then(|value| value["version"].as_str().map(str::to_owned));
+                    let lock_key = format!("node_modules/{name}");
+                    let locked = npm_lock
+                        .as_ref()
+                        .and_then(|file| {
+                            file["packages"][&lock_key]["version"]
+                                .as_str()
+                                .or_else(|| file["dependencies"][name]["version"].as_str())
+                        })
+                        .map(str::to_owned);
+                    let needs_install = installed.is_none()
+                        || locked
+                            .as_ref()
+                            .is_some_and(|value| Some(value) != installed.as_ref());
+                    Some(Technology {
+                        name: name.into(),
+                        required: required.into(),
+                        installed,
+                        locked,
+                        needs_install,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let requested = [
         (
             "Node.js",
             "node",
             "--version",
-            node.is_some(),
-            node.as_ref()
-                .and_then(|m| m["engines"]["node"].as_str().map(str::to_owned)),
+            node.is_some() || node_pin.is_some(),
+            node_pin.or_else(|| {
+                node.as_ref()
+                    .and_then(|m| m["engines"]["node"].as_str().map(str::to_owned))
+            }),
         ),
         (
             "Python",
-            if cfg!(windows) { "python" } else { "python3" },
+            if cfg!(windows) && wsl.is_none() {
+                "python"
+            } else {
+                "python3"
+            },
             "--version",
-            python.is_some() || path.join("requirements.txt").is_file(),
-            python
-                .as_ref()
-                .and_then(|data| simple_toml_field(data, "[project]", "requires-python")),
+            python.is_some() || python_pin.is_some() || path.join("requirements.txt").is_file(),
+            python_pin.or_else(|| {
+                python
+                    .as_ref()
+                    .and_then(|data| simple_toml_field(data, "[project]", "requires-python"))
+            }),
         ),
         (
             "uv",
             "uv",
             "--version",
-            python.is_some(),
+            path.join("uv.lock").is_file()
+                || python
+                    .as_ref()
+                    .is_some_and(|data| data.contains("[tool.uv]")),
             python
                 .as_ref()
                 .and_then(|data| simple_toml_field(data, "[tool.uv]", "required-version")),
@@ -230,17 +391,78 @@ pub fn inspect(cwd: &str, environment: &BTreeMap<String, String>) -> Result<Runt
         .into_iter()
         .filter(|(_, _, _, present, _)| *present)
         .map(|(name, command, flag, _, required)| {
-            let path_to_tool = tool_path(path, command, environment);
-            let version = path_to_tool
-                .as_deref()
-                .and_then(|executable| version(executable, path, &[flag], environment));
+            let (executable, version) = if let Some(project) = &wsl {
+                let executable = wsl_tool(project, command, environment);
+                let version = executable
+                    .as_deref()
+                    .and_then(|executable| wsl_version(project, executable, flag, environment));
+                (executable, version)
+            } else {
+                let executable = tool_path(path, command, environment);
+                let found = executable
+                    .as_deref()
+                    .and_then(|executable| version(executable, path, &[flag], environment));
+                (
+                    executable.map(|file| file.to_string_lossy().into_owned()),
+                    found,
+                )
+            };
+            let key = match name {
+                "Node.js" => "node",
+                "Python" => "python",
+                "uv" => "uv",
+                "Java" => "java",
+                _ => "rust",
+            };
+            let exact = required.as_deref().and_then(pin);
+            let status = match (&executable, &version, exact, &required) {
+                (None, _, _, _) => "Missing",
+                (_, None, _, _) => "Version unavailable",
+                (_, Some(found), Some(wanted), _) if !matches_pin(found, wanted) => {
+                    "Version mismatch"
+                }
+                (_, _, None, Some(_)) => "Requirement needs review",
+                _ => "Available",
+            };
+            let setup_version = if matches!(status, "Missing" | "Version mismatch")
+                && matches!(key, "node" | "python" | "uv")
+            {
+                exact.map(str::to_owned).or_else(|| {
+                    required.is_none().then(|| {
+                        match key {
+                            "node" => "lts",
+                            "python" => "3",
+                            _ => "latest",
+                        }
+                        .to_owned()
+                    })
+                })
+            } else {
+                None
+            };
             Tool {
+                key: key.into(),
+                status: status.into(),
+                setup_version,
                 name: name.into(),
-                executable: path_to_tool.map(|file| file.to_string_lossy().into_owned()),
+                executable,
                 version,
                 required,
             }
         })
         .collect();
-    Ok(RuntimeReport { project, tools })
+    Ok(RuntimeReport {
+        locked_npm: node.as_ref().is_some_and(|manifest| {
+            manifest["packageManager"]
+                .as_str()
+                .is_none_or(|manager| manager.starts_with("npm@"))
+        }) && path.join("package-lock.json").is_file(),
+        project,
+        tools,
+        technologies,
+        setup_available: match &wsl {
+            Some(project) => wsl_tool(project, "mise", environment).is_some(),
+            None => crate::runtime_setup::manager_available(),
+        },
+    })
 }

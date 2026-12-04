@@ -152,7 +152,11 @@ fn detect_commands(path: String) -> Vec<CommandOption> {
     // Always offer an interactive shell so any folder can be driven.
     options.push(CommandOption {
         label: "Interactive shell".into(),
-        command: default_shell(),
+        command: if benchport_core::wsl::Project::for_directory(&path).is_some() {
+            benchport_core::wsl::SHELL.into()
+        } else {
+            default_shell()
+        },
         args: Vec::new(),
     });
     options
@@ -244,6 +248,7 @@ async fn start_run(
         environment.extend(secret);
     }
     verify_environment(&environment)?;
+    environment = configured_runtime_env(&state.store, &cwd, environment)?;
     if let Some(check) = &readiness {
         check.check_available()?;
     }
@@ -662,6 +667,7 @@ async fn prepare_profile(
         profile
             .env
             .extend(load_profile_secret(&store, &profile.id)?);
+        profile.env = configured_runtime_env(&store, &profile.dir, profile.env)?;
         let mut previous = true;
         let project = store
             .list_projects()
@@ -861,13 +867,74 @@ fn project_groups(
         .map_err(|e| e.to_string())
 }
 
+fn configured_runtime_env(
+    store: &Store,
+    directory: &str,
+    env: Environment,
+) -> Result<Environment, String> {
+    let bins = store
+        .runtime_bins(directory)
+        .map_err(|error| error.to_string())?;
+    benchport_core::runtime_setup::environment(directory, env, &bins)
+}
+
 #[tauri::command]
 async fn inspect_runtime(
+    state: tauri::State<'_, AppState>,
     dir: String,
-    env: Option<BTreeMap<String, String>>,
+    env: Option<Environment>,
 ) -> Result<benchport_core::runtime::RuntimeReport, String> {
+    let store = Arc::clone(&state.store);
     tauri::async_runtime::spawn_blocking(move || {
-        benchport_core::runtime::inspect(&dir, &env.unwrap_or_default())
+        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default())?;
+        benchport_core::runtime::inspect(&dir, &env)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn configure_runtime(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    dir: String,
+    env: Option<Environment>,
+) -> Result<benchport_core::runtime::RuntimeReport, String> {
+    let store = Arc::clone(&state.store);
+    let workspace = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("runtime-setup");
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = store
+            .runtime_bins(&dir)
+            .map_err(|error| error.to_string())?;
+        let (bins, report) = benchport_core::runtime_setup::configure(
+            &dir,
+            &env.unwrap_or_default(),
+            &workspace,
+            &current,
+        )?;
+        store
+            .save_runtime_bins(&dir, &bins)
+            .map_err(|error| error.to_string())?;
+        Ok(report)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn install_locked_packages(
+    state: tauri::State<'_, AppState>,
+    dir: String,
+    env: Option<Environment>,
+) -> Result<benchport_core::runtime::RuntimeReport, String> {
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default())?;
+        benchport_core::runtime_setup::install_locked_npm(&dir, &env)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -979,6 +1046,54 @@ fn import_recipe(
         .upsert_profile(&profile)
         .map_err(|error| error.to_string())?;
     Ok(profile)
+}
+
+#[derive(Serialize)]
+struct ImportedRecipe {
+    project: Project,
+    profile: RunProfile,
+}
+
+#[tauri::command]
+fn import_recipe_from_folder(
+    state: tauri::State<'_, AppState>,
+    recipe: Recipe,
+    folder: String,
+) -> Result<ImportedRecipe, String> {
+    recipe.validate()?;
+    let folder = Path::new(&folder);
+    validate_origin(folder, &OriginKind::Folder)?;
+    let canonical = folder.canonicalize().map_err(|error| error.to_string())?;
+    let projects = state
+        .store
+        .list_projects()
+        .map_err(|error| error.to_string())?;
+    let existing = projects.into_iter().find(|project| {
+        project.origin_kind == OriginKind::Folder
+            && Path::new(&project.local_ref).canonicalize().ok().as_ref() == Some(&canonical)
+    });
+    let is_new = existing.is_none();
+    let project = existing.unwrap_or_else(|| {
+        let name = folder
+            .file_name()
+            .unwrap_or(folder.as_os_str())
+            .to_string_lossy();
+        Project::new(OriginKind::Folder, folder.to_string_lossy(), name)
+    });
+    let profile = recipe.into_profile(project.id.clone(), project.local_ref.clone())?;
+    if is_new {
+        state
+            .store
+            .upsert_project(&project)
+            .map_err(|error| error.to_string())?;
+    }
+    if let Err(error) = state.store.upsert_profile(&profile) {
+        if is_new {
+            let _ = state.store.delete_project(&project.id);
+        }
+        return Err(error.to_string());
+    }
+    Ok(ImportedRecipe { project, profile })
 }
 
 #[tauri::command]
@@ -1346,8 +1461,11 @@ pub fn run() {
             revoke_preview,
             inspect_recipe,
             import_recipe,
+            import_recipe_from_folder,
             export_recipe,
             inspect_runtime,
+            configure_runtime,
+            install_locked_packages,
             dependencies,
             set_dependencies,
             launch_order,

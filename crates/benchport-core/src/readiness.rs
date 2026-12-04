@@ -92,7 +92,6 @@ impl Readiness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
     fn detects_conflict_and_observes_http_status() {
@@ -106,9 +105,11 @@ mod tests {
         assert!(probe.check_available().is_err());
         let worker = std::thread::spawn(move || {
             let (mut connection, _) = listener.accept().unwrap();
-            let mut request = [0; 256];
-            let size = connection.read(&mut request).unwrap();
-            assert!(request[..size].starts_with(b"GET /health "));
+            let mut request = String::new();
+            BufReader::new(&mut connection)
+                .read_line(&mut request)
+                .unwrap();
+            assert!(request.starts_with("GET /health "));
             connection
                 .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
                 .unwrap();

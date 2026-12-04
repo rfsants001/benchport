@@ -127,7 +127,7 @@ pub struct ManagedProcess {
     spec: SpawnSpec,
     master: Box<dyn portable_pty::MasterPty + Send>,
     child: ChildHandle,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     buffer: Arc<Mutex<OutputBuffer>>,
     state: Arc<Mutex<ProcState>>,
     /// Proof of ownership: set once we have spawned our own child. Stop refuses
@@ -155,12 +155,34 @@ impl ManagedProcess {
             })
             .map_err(|e| ProcError::Pty(e.to_string()))?;
 
-        let mut cmd = CommandBuilder::new(&spec.command);
-        cmd.args(&spec.args);
-        cmd.cwd(&spec.cwd);
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
+        let wsl = crate::wsl::Project::for_directory(&spec.cwd);
+        let answer_cursor_query = wsl.is_some();
+        let cmd = if let Some(project) = wsl {
+            let mut cmd = CommandBuilder::new(project.executable());
+            let legacy_shell = spec.args.is_empty()
+                && (spec.command.eq_ignore_ascii_case("cmd.exe")
+                    || std::env::var("COMSPEC")
+                        .is_ok_and(|shell| spec.command.eq_ignore_ascii_case(&shell)));
+            let (command, args) =
+                if legacy_shell || (spec.command == crate::wsl::SHELL && spec.args.is_empty()) {
+                    (crate::wsl::SHELL, vec!["-i".to_string()])
+                } else {
+                    (spec.command.as_str(), spec.args.clone())
+                };
+            cmd.args(project.arguments(command, &args));
+            for (key, value) in project.environment(&spec.env) {
+                cmd.env(key, value);
+            }
+            cmd
+        } else {
+            let mut cmd = CommandBuilder::new(&spec.command);
+            cmd.args(&spec.args);
+            cmd.cwd(&spec.cwd);
+            for (key, value) in &spec.env {
+                cmd.env(key, value);
+            }
+            cmd
+        };
 
         let child = pair
             .slave
@@ -171,10 +193,11 @@ impl ManagedProcess {
         // Capture the OS pid now; after exit the child may no longer report it.
         let pid = child.process_id();
 
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| ProcError::Io(e.to_string()))?;
+        let writer = Arc::new(Mutex::new(
+            pair.master
+                .take_writer()
+                .map_err(|e| ProcError::Io(e.to_string()))?,
+        ));
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -190,13 +213,45 @@ impl ManagedProcess {
         {
             let buffer = Arc::clone(&buffer);
             let seq_hint = Arc::clone(&seq_hint);
+            let writer = Arc::clone(&writer);
             thread::spawn(move || {
                 let mut chunk = [0u8; 4096];
+                // ConPTY inherits the cursor position. Answer its initial
+                // query even when no terminal is attached (e.g. preparation).
+                let mut cursor_pending = answer_cursor_query;
+                let mut initial = Vec::new();
+                const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+
                 loop {
                     match reader.read(&mut chunk) {
                         Ok(0) => break, // EOF: process closed the PTY.
                         Ok(n) => {
-                            let text = String::from_utf8_lossy(&chunk[..n]).to_string();
+                            let mut data = &chunk[..n];
+                            if cursor_pending {
+                                initial.extend_from_slice(data);
+                                if initial.len() < CURSOR_QUERY.len()
+                                    && CURSOR_QUERY.starts_with(&initial)
+                                {
+                                    continue;
+                                }
+                                cursor_pending = false;
+                                data = &initial;
+                                if let Some(rest) = data.strip_prefix(CURSOR_QUERY) {
+                                    let mut input = writer.lock();
+                                    if input
+                                        .write_all(b"\x1b[1;1R")
+                                        .and_then(|()| input.flush())
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    data = rest;
+                                }
+                                if data.is_empty() {
+                                    continue;
+                                }
+                            }
+                            let text = String::from_utf8_lossy(data).to_string();
                             let ev = buffer.lock().push(text);
                             seq_hint.store(ev.seq, Ordering::Relaxed);
                             on_output(ev);
@@ -261,12 +316,11 @@ impl ManagedProcess {
                 "refusing to write to a process we do not own".into(),
             ));
         }
-        self.writer
+        let mut writer = self.writer.lock();
+        writer
             .write_all(data)
             .map_err(|e| ProcError::Io(e.to_string()))?;
-        self.writer
-            .flush()
-            .map_err(|e| ProcError::Io(e.to_string()))
+        writer.flush().map_err(|e| ProcError::Io(e.to_string()))
     }
 
     /// Resize the PTY (T06).

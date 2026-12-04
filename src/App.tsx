@@ -743,7 +743,10 @@ export function App() {
           sessions={sessions} busy={starting || stoppingSession}
           onStart={(session) => perform(() => startSession(session))}
           onStop={(session) => perform(() => stopSession(session))} />
-        <RecipesPage projects={projects} visible={page === "recipes" && !intro} onImported={(profile) => {
+        <RecipesPage projects={projects} visible={page === "recipes" && !intro} onImported={(profile, project) => {
+          if (project) {
+            setProjects((items) => items.some((item) => item.id === project.id) ? items : [...items, project]);
+          }
           if (profile.project_id === selected?.id) setProfiles((items) => [...items, profile]);
         }} />
         <NetworkPage visible={page === "network" && !intro} runs={runs} />

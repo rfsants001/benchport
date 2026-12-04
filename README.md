@@ -36,7 +36,7 @@ Maintainers can run **Desktop installers** under [GitHub Actions](https://github
 | --- | --- |
 | Run Windows tools from the native Windows app | Build Benchport for Windows and register a Windows project folder. Commands use Windows tools and paths. |
 | Run Linux tools for a project inside WSL | Run the **Linux build inside the same WSL 2 distribution** as the project. WSLg displays the window on your Windows desktop. |
-| Manage Linux projects from the native Windows app | Automatic WSL detection and a distro-aware runner are planned. Opening a `\\wsl.localhost\…` folder by itself does not select a Linux runtime. |
+| Manage Linux projects from the native Windows app | Open the folder through a WSL share. Benchport infers the distribution from the path and uses it to detect tools, install supported runtimes and npm dependencies, and run the profile in the embedded terminal. |
 
 In **PowerShell**, check your installed distributions and WSL version:
 
@@ -99,6 +99,18 @@ pnpm tauri build
 ```
 
 The core suite runs without a desktop environment. The workspace suite and installer build require the platform dependencies above. The Tauri build writes packages under `target/release/bundle/`. Build on the target operating system for a native package.
+
+## Project runtimes and recipes
+
+Open **Versions and tools** to see the project version, detected runtimes and common JavaScript technologies. Benchport compares explicit numeric runtime requirements and recognizes Node pins in `.node-version` and `.nvmrc`, and Python pins in `.python-version`. A version range with no unambiguous pin is shown for review.
+
+**Configure runtimes** uses the installed [mise version manager](https://mise.jdx.dev/getting-started.html) for supported Node.js, Python and uv targets. Benchport adds the selected tool directories to runs and preparation steps for that project folder. For npm projects with a package lock, **Install locked npm dependencies** installs the locked packages with lifecycle scripts disabled. Java, Rust and requirements without a supported target remain visible in the report.
+
+Export a saved profile with **Export recipe**. In **Recipes**, choose the JSON file, review the commands and select a project folder. Benchport registers the folder if needed and applies the recipe to it. Optional runtime setup runs after the profile is saved. Starting the profile runs its preparation and application commands. The [recipe v1 schema](recipe.schema.json) defines the portable format, which excludes local working directories and environment values.
+
+### Git branch and revision
+
+A future project header can display the current branch, detached HEAD, short commit and dirty status using read-only local Git commands. Capturing those values with each run would make comparisons useful even after switching branches. Actual branch switching needs a separate decision about active processes, uncommitted changes and whether to use a separate worktree.
 
 ## Screenshots
 

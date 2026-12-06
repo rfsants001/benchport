@@ -289,7 +289,17 @@ export function changeVpn(provider: Provider, connect: boolean, target: string):
 }
 
 
+export interface RuntimeRequirement { id: string; version: string; install?: string | null; }
+export interface RecipeRuntimePlan {
+  host: string;
+  actions: { id: string; requirement: string; available: string | null; reuse: boolean; managers: string[]; install: string | null }[];
+}
+export const planRecipeRuntime = (dir: string, profileId: string, requirements: RuntimeRequirement[]) =>
+  invoke<RecipeRuntimePlan>("plan_recipe_runtime", { dir, profileId, requirements });
+export const applyRecipeRuntime = (dir: string, profileId: string, requirements: RuntimeRequirement[], choices: Record<string, string>) =>
+  invoke<RecipeRuntimePlan>("apply_recipe_runtime", { dir, profileId, requirements, choices });
 export interface Recipe {
+  runtimes?: RuntimeRequirement[];
   version: number;
   name: string;
   stack: string;
@@ -311,7 +321,18 @@ export function exportRecipe(projectId: string, profileId: string, path: string)
 }
 
 
+export type SessionKind = "installed_app" | "file" | "folder" | "url" | "run_profile";
+export interface SessionItem {
+  id: string;
+  kind: SessionKind;
+  value: string;
+  label: string;
+  app?: string | null;
+  waits_for?: string | null;
+}
 export interface SavedSession {
+  category: string;
+  items: SessionItem[];
   id: string;
   name: string;
   profiles: string[];
@@ -329,7 +350,12 @@ export const setDependencies = (consumer: string, providers: string[]) =>
   invoke<void>("set_dependencies", { consumer, providers });
 export const launchOrder = (profiles: string[]) => invoke<OrderedProfile[]>("launch_order", { profiles });
 export const listSessions = () => invoke<SavedSession[]>("list_sessions");
-export const saveSession = (name: string, profiles: string[]) => invoke<SavedSession>("save_session", { name, profiles });
+export const saveWorkSession = (draft: Pick<SavedSession, "name" | "category" | "items"> & { id?: string }) =>
+  invoke<SavedSession>("save_work_session", { id: draft.id ?? null, name: draft.name, category: draft.category, items: draft.items });
+export const openSessionItem = (sessionId: string, itemId: string) => invoke<void>("open_session_item", { sessionId, itemId });
+export const inspectSessionFile = (path: string) => invoke<Pick<SavedSession, "name" | "category" | "items">>("inspect_session_file", { path });
+export const exportWorkSession = (id: string, path: string, includeLinks: boolean) =>
+  invoke<void>("export_work_session", { id, path, includeLinks });
 export const deleteSession = (id: string) => invoke<void>("delete_session", { id });
 
 
@@ -375,5 +401,5 @@ export const configureRuntime = (dir: string, env?: Record<string, string>) =>
   invoke<RuntimeReport>("configure_runtime", { dir, env: env ?? null });
 
 
-export const installLockedPackages = (dir: string, env?: Record<string, string>) =>
-  invoke<RuntimeReport>("install_locked_packages", { dir, env: env ?? null });
+export const installLockedPackages = (dir: string, env?: Record<string, string>, profileId?: string) =>
+  invoke<RuntimeReport>("install_locked_packages", { dir, env: env ?? null, profileId: profileId ?? null });

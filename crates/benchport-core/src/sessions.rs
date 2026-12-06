@@ -1,5 +1,5 @@
 use crate::{build_plan, Dependency, Id, PlanStep, Store, StoreError};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -8,9 +8,165 @@ pub struct SavedSession {
     pub id: Id,
     pub name: String,
     pub profiles: Vec<Id>,
+    pub category: String,
+    pub items: Vec<SessionItem>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionItem {
+    pub id: Id,
+    pub label: String,
+    #[serde(flatten)]
+    pub target: SessionTarget,
+    #[serde(default)]
+    pub waits_for: Option<Id>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionTarget {
+    InstalledApp { value: String },
+    File { value: String, app: Option<String> },
+    Folder { value: String },
+    Url { value: String },
+    RunProfile { value: String },
+}
+
+impl SessionTarget {
+    pub fn value(&self) -> &str {
+        match self {
+            Self::InstalledApp { value }
+            | Self::File { value, .. }
+            | Self::Folder { value }
+            | Self::Url { value }
+            | Self::RunProfile { value } => value,
+        }
+    }
+
+    pub fn unbound(&mut self) {
+        match self {
+            Self::InstalledApp { value } | Self::Folder { value } | Self::RunProfile { value } => {
+                value.clear()
+            }
+            Self::File { value, app } => {
+                value.clear();
+                *app = None;
+            }
+            Self::Url { .. } => {}
+        }
+    }
+}
+
+pub fn validate_composition(
+    name: &str,
+    category: &str,
+    items: &[SessionItem],
+) -> Result<(), String> {
+    if name.trim().is_empty()
+        || name.len() > 240
+        || items.len() > 100
+        || ![
+            "design",
+            "video",
+            "development",
+            "management",
+            "marketing",
+            "photography",
+            "audio",
+            "writing",
+            "study",
+            "personal",
+            "other",
+        ]
+        .contains(&category)
+    {
+        return Err("Enter a session name, choose a category and use at most 100 items.".into());
+    }
+    let mut seen = BTreeSet::new();
+    for item in items {
+        if item.id.as_str().is_empty()
+            || item.id.as_str().len() > 128
+            || !seen.insert(&item.id)
+            || item.label.trim().is_empty()
+            || item.label.len() > 240
+            || item.target.value().len() > 8192
+            || item.target.value().contains('\0')
+        {
+            return Err("Session items need unique IDs, names and valid targets.".into());
+        }
+        if let Some(provider) = &item.waits_for {
+            if !matches!(item.target, SessionTarget::Url { .. })
+                || !items.iter().any(|candidate| {
+                    &candidate.id == provider
+                        && matches!(candidate.target, SessionTarget::RunProfile { .. })
+                })
+            {
+                return Err("A web link can wait only for a run profile in this session.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn linked_profiles(items: &[SessionItem]) -> Vec<Id> {
+    items
+        .iter()
+        .filter_map(|item| match &item.target {
+            SessionTarget::RunProfile { value } if !value.is_empty() => {
+                Some(Id::from_string(value))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 impl Store {
+    pub fn save_composition(
+        &self,
+        id: Option<Id>,
+        name: String,
+        category: String,
+        items: Vec<SessionItem>,
+    ) -> Result<SavedSession, StoreError> {
+        validate_composition(&name, &category, &items).map_err(StoreError::Db)?;
+        let mut conn = self.history_conn();
+        let tx = conn.transaction()?;
+        let id = match id {
+            Some(id) => {
+                if tx.execute(
+                    "UPDATE saved_sessions SET name=?2 WHERE id=?1",
+                    params![id.as_str(), name.trim()],
+                )? == 0
+                {
+                    return Err(StoreError::Db("Session no longer exists.".into()));
+                }
+                id
+            }
+            None => {
+                let id = Id::new();
+                tx.execute(
+                    "INSERT INTO saved_sessions(id, name) VALUES(?1,?2)",
+                    params![id.as_str(), name.trim()],
+                )?;
+                id
+            }
+        };
+        let json = serde_json::to_string(&items).map_err(|err| StoreError::Db(err.to_string()))?;
+        tx.execute(
+            "INSERT INTO session_compositions(session_id,category,items) VALUES(?1,?2,?3)
+          ON CONFLICT(session_id) DO UPDATE SET category=excluded.category,items=excluded.items",
+            params![id.as_str(), category, json],
+        )?;
+        tx.commit()?;
+        Ok(SavedSession {
+            id,
+            name: name.trim().into(),
+            profiles: linked_profiles(&items),
+            category,
+            items,
+        })
+    }
+
     pub fn dependencies(&self) -> Result<Vec<Dependency>, StoreError> {
         let conn = self.history_conn();
         let mut query = conn.prepare(
@@ -86,6 +242,8 @@ impl Store {
             id: Id::new(),
             name,
             profiles,
+            category: "development".into(),
+            items: Vec::new(),
         };
         let mut conn = self.history_conn();
         let tx = conn.transaction()?;
@@ -115,13 +273,42 @@ impl Store {
         let mut result = Vec::new();
         for row in rows {
             let (id, name) = row?;
+            let composition = conn
+                .query_row(
+                    "SELECT category, items FROM session_compositions WHERE session_id=?1",
+                    [&id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            if let Some((category, json)) = composition {
+                let items: Vec<SessionItem> =
+                    serde_json::from_str(&json).map_err(|err| StoreError::Db(err.to_string()))?;
+                result.push(SavedSession {
+                    id: Id::from_string(id),
+                    name,
+                    profiles: linked_profiles(&items),
+                    category,
+                    items,
+                });
+                continue;
+            }
             let ids = profiles
                 .query_map([&id], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             result.push(SavedSession {
                 id: Id::from_string(id),
                 name,
-                profiles: ids.into_iter().map(Id::from_string).collect(),
+                profiles: ids.iter().map(Id::from_string).collect(),
+                category: "development".into(),
+                items: ids
+                    .into_iter()
+                    .map(|value| SessionItem {
+                        id: Id::from_string(&value),
+                        label: "Run profile".into(),
+                        target: SessionTarget::RunProfile { value },
+                        waits_for: None,
+                    })
+                    .collect(),
             });
         }
         Ok(result)
@@ -138,6 +325,48 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{OriginKind, Project, RunProfile};
+
+    #[test]
+    fn composition_roundtrips_and_keeps_order_and_links() {
+        let store = Store::open_in_memory().unwrap();
+        let provider = Id::new();
+        let profile = Id::new();
+        let items = vec![
+            SessionItem {
+                id: Id::new(),
+                label: "Preview".into(),
+                target: SessionTarget::Url {
+                    value: "http://localhost:5173".into(),
+                },
+                waits_for: Some(provider.clone()),
+            },
+            SessionItem {
+                id: provider.clone(),
+                label: "Development".into(),
+                target: SessionTarget::RunProfile {
+                    value: profile.to_string(),
+                },
+                waits_for: None,
+            },
+        ];
+        let session = store
+            .save_composition(None, "Work".into(), "design".into(), items)
+            .unwrap();
+        let loaded = store.sessions().unwrap().pop().unwrap();
+        assert_eq!(loaded.id, session.id);
+        assert_eq!(loaded.category, "design");
+        assert_eq!(loaded.profiles, vec![profile]);
+        assert_eq!(loaded.items[0].waits_for, Some(provider));
+        assert!(store
+            .save_composition(
+                Some(session.id),
+                "Work".into(),
+                "design".into(),
+                vec![loaded.items[0].clone()]
+            )
+            .is_err());
+        assert_eq!(store.sessions().unwrap()[0].items.len(), 2);
+    }
 
     #[test]
     fn cyclic_edit_rolls_back_and_deleting_a_profile_removes_only_its_links() {

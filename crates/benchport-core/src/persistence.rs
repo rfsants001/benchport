@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +135,15 @@ impl Store {
                  directory TEXT PRIMARY KEY,
                  bins_json TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS profile_runtime_bins (
+                 profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 directory TEXT NOT NULL,
+                 bins_json TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS recipe_runtimes (
+                 profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE,
+                 requirements TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS profile_options (
                  profile_id TEXT PRIMARY KEY REFERENCES run_profiles(id) ON DELETE CASCADE,
                  steps_json TEXT NOT NULL,
@@ -156,6 +165,11 @@ impl Store {
                  session_id TEXT NOT NULL REFERENCES saved_sessions(id) ON DELETE CASCADE,
                  profile_id TEXT NOT NULL REFERENCES run_profiles(id) ON DELETE CASCADE,
                  PRIMARY KEY (session_id, profile_id)
+             );
+             CREATE TABLE IF NOT EXISTS session_compositions (
+                 session_id TEXT PRIMARY KEY REFERENCES saved_sessions(id) ON DELETE CASCADE,
+                 category TEXT NOT NULL,
+                 items TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS group_options (
                  group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
@@ -191,6 +205,73 @@ impl Store {
             params![SCHEMA_VERSION.to_string()],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn profile_runtime_bins(&self, profile: &Id, directory: &str) -> Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        let data: Option<String> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT bins_json FROM profile_runtime_bins WHERE profile_id=?1 AND directory=?2",
+                params![profile.as_str(), directory],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|value| {
+            serde_json::from_str(&value).map_err(|error| StoreError::Db(error.to_string()))
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    pub fn save_profile_runtime_bins(
+        &self,
+        profile: &Id,
+        directory: &str,
+        bins: &[String],
+    ) -> Result<()> {
+        let json =
+            serde_json::to_string(bins).map_err(|error| StoreError::Db(error.to_string()))?;
+        self.conn.lock().execute(
+            "INSERT INTO profile_runtime_bins(profile_id,directory,bins_json) VALUES(?1,?2,?3)
+             ON CONFLICT(profile_id) DO UPDATE SET directory=excluded.directory,bins_json=excluded.bins_json",
+            params![profile.as_str(), directory, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn recipe_runtimes(&self, profile: &Id) -> Result<Vec<crate::runtime_recipe::Requirement>> {
+        use rusqlite::OptionalExtension;
+        let data: Option<String> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT requirements FROM recipe_runtimes WHERE profile_id=?1",
+                [profile.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|value| {
+            serde_json::from_str(&value).map_err(|error| StoreError::Db(error.to_string()))
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    pub fn save_recipe_runtimes(
+        &self,
+        profile: &Id,
+        requirements: &[crate::runtime_recipe::Requirement],
+    ) -> Result<()> {
+        if requirements.is_empty() {
+            return Ok(());
+        }
+        let json = serde_json::to_string(requirements)
+            .map_err(|error| StoreError::Db(error.to_string()))?;
+        self.conn.lock().execute(
+            "INSERT INTO recipe_runtimes(profile_id,requirements) VALUES(?1,?2)",
+            params![profile.as_str(), json],
+        )?;
         Ok(())
     }
 

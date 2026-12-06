@@ -1,3 +1,4 @@
+import type { ItemResult } from "./components/WorkSessionEditor";
 import { useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Boxes, Columns2, Play, FolderPlus, SunMoon, Terminal as TerminalIcon, Trash2 } from "lucide-react";
@@ -35,6 +36,7 @@ import {
   type Readiness,
   type RunProfile,
   type SavedSession,
+  openSessionItem,
 } from "./api";
 import { RunPanel } from "./components/RunPanel";
 import { CombinedOutput, type CombinedBuffer } from "./components/CombinedOutput";
@@ -242,17 +244,21 @@ export function App() {
     });
   }
 
-  async function addOrigin(kind: Project["origin_kind"]) {
+  async function addOrigin(kind: Project["origin_kind"], reveal = true) {
     const picked = await pickOrigin(kind);
     if (typeof picked !== "string") return;
     const existing = projects.find((item) => item.local_ref === picked && item.origin_kind === kind);
-    if (existing) return selectProject(existing);
+    if (existing) {
+      if (reveal) await selectProject(existing);
+      return existing;
+    }
     const basename = picked.split(/[\\/]/).filter(Boolean).pop() || picked;
     const name = kind === "folder" ? basename : basename.replace(/\.(app|lnk|desktop|exe)$/i, "");
     const project = await addProject(picked, name, kind);
     setProjects((items) => [...items, project]);
     setMembership((items) => ({ ...items, [project.id]: [] }));
-    await selectProject(project);
+    if (reveal) await selectProject(project);
+    return project;
   }
 
   function projectDirectory(project: Project) {
@@ -363,7 +369,82 @@ export function App() {
     throw new Error(row.project.name + " did not become ready. Review its output in Runs.");
   }
 
-  async function startSession(session: Pick<SavedSession, "name" | "profiles">) {
+  const workOpening = useRef(false);
+  const [workBusy, setWorkBusy] = useState(false);
+  const [workResults, setWorkResults] = useState<Record<string, Record<string, ItemResult>>>({});
+
+  async function openWorkSession(session: SavedSession, requested?: string[]) {
+    if (workOpening.current || startingLock.current || stoppingSession) return;
+    workOpening.current = true;
+    setWorkBusy(true);
+    const record = (id: string, result: ItemResult) => setWorkResults((previous) => ({
+      ...previous, [session.id]: { ...previous[session.id], [id]: result },
+    }));
+    const selected = session.items.filter((item) => !requested || requested.includes(item.id));
+    const started = new Map<string, string>();
+    const pending = selected.filter((item) => item.waits_for);
+    try {
+      const catalog = selected.some((item) => item.kind === "run_profile" || item.waits_for) ? await catalogProfiles() : [];
+      for (const item of selected.filter((item) => !item.waits_for)) {
+        record(item.id, { status: "opening" });
+        try {
+          if (item.kind === "run_profile") {
+            if (!catalog.some(({ profile }) => profile.id === item.value)) {
+              record(item.id, { status: "blocked", detail: "Choose an available run profile in Edit." });
+              continue;
+            }
+            await startSession({ name: session.name, profiles: [item.value] }, started);
+            if (!started.has(item.value)) throw new Error("The run did not start.");
+            record(item.id, { status: "running" });
+          } else {
+            if (!item.value) {
+              record(item.id, { status: "blocked", detail: "Choose a local resource in Edit." });
+              continue;
+            }
+            await openSessionItem(session.id, item.id);
+            record(item.id, { status: "dispatched" });
+          }
+        } catch (cause) {
+          record(item.id, { status: "failed", detail: String(cause) });
+        }
+      }
+      await Promise.all(pending.map(async (item) => {
+        const provider = session.items.find((candidate) => candidate.id === item.waits_for);
+        const row = catalog.find(({ profile }) => profile.id === provider?.value);
+        let runId = row && started.get(row.profile.id);
+        if (row && !runId) {
+          for (const candidate of runs.filter((run) => run.profileId === row.profile.id && run.profileRevision === row.profile.revision)) {
+            if ((await getRunState(candidate.runId))?.state === "running") { runId = candidate.runId; break; }
+          }
+        }
+        if (!row || !runId || !row.profile.readiness) {
+          record(item.id, { status: "blocked", detail: "Start the linked profile with a readiness check configured." });
+          return;
+        }
+        record(item.id, { status: "opening", detail: "Waiting for readiness" });
+        try {
+          await waitForProvider(runId, row);
+          await openSessionItem(session.id, item.id);
+          record(item.id, { status: "dispatched" });
+        } catch (cause) {
+          record(item.id, { status: "failed", detail: String(cause) });
+        }
+      }));
+    } finally {
+      if (started.size) {
+        const ids = [...new Set(started.values())];
+        setSessions((items) => [...items, { id: crypto.randomUUID(), name: session.name, runs: ids }]);
+        setFocusedRun(ids[ids.length - 1]);
+        setLastPanelFocus(ids[ids.length - 1]);
+        setCombined(false);
+      }
+      setPreparingName("");
+      workOpening.current = false;
+      setWorkBusy(false);
+    }
+  }
+
+  async function startSession(session: Pick<SavedSession, "name" | "profiles">, workTargets?: Map<string, string>) {
     await guardedStart(async () => {
       const catalog = await catalogProfiles();
       const order = await launchOrder(session.profiles);
@@ -380,8 +461,9 @@ export function App() {
           if (!row) continue;
           if (cancelLaunch.current) throw new Error("Launch cancelled.");
           const { project, profile } = row;
-          let runId: string | undefined;
+          let runId = workTargets?.get(profile.id);
           for (const candidate of runs.filter((run) => run.profileId === profile.id && run.profileRevision === profile.revision)) {
+            if (runId) break;
             const state = await getRunState(candidate.runId);
             if (state?.state === "running" || state?.state === "starting") {
               runId = candidate.runId;
@@ -399,6 +481,10 @@ export function App() {
       } catch (cause) {
         await Promise.allSettled(newRuns.map(stopRun));
         throw cause;
+      }
+      if (workTargets) {
+        for (const [profile, run] of targets) workTargets.set(profile, run);
+        return;
       }
       const ids = [...targets.values()];
       setSessions((items) => [...items, { id: crypto.randomUUID(), name: session.name, runs: ids }]);
@@ -565,7 +651,7 @@ export function App() {
           })} onFavorite={() => perform(async () => {
             const session = (await listSessions()).find((item) => item.id === activeGroup.favorite_session);
             if (!session) throw new Error("This group has no available favorite session.");
-            await startSession(session);
+            await openWorkSession(session);
           })} />}
           {projects.length > 0 && (
 
@@ -740,8 +826,8 @@ export function App() {
         </section>
 
         <SessionsPage visible={page === "sessions" && !intro} profiles={catalogProfiles}
-          sessions={sessions} busy={starting || stoppingSession}
-          onStart={(session) => perform(() => startSession(session))}
+          projects={projects} onAddApp={() => addOrigin("installed_app", false)} sessions={sessions} results={workResults} busy={starting || stoppingSession || workBusy}
+          onStart={(session, ids) => perform(() => openWorkSession(session, ids))}
           onStop={(session) => perform(() => stopSession(session))} />
         <RecipesPage projects={projects} visible={page === "recipes" && !intro} onImported={(profile, project) => {
           if (project) {

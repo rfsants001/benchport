@@ -6,6 +6,7 @@
 
 mod preview;
 mod vpn;
+mod work_sessions;
 
 use benchport_core::preparation::{self, StepDecision};
 use benchport_core::process::SpawnSpec;
@@ -248,7 +249,14 @@ async fn start_run(
         environment.extend(secret);
     }
     verify_environment(&environment)?;
-    environment = configured_runtime_env(&state.store, &cwd, environment)?;
+    environment = configured_runtime_env(
+        &state.store,
+        &cwd,
+        environment,
+        context
+            .as_ref()
+            .and_then(|context| context.profile_id.as_ref()),
+    )?;
     if let Some(check) = &readiness {
         check.check_available()?;
     }
@@ -667,7 +675,7 @@ async fn prepare_profile(
         profile
             .env
             .extend(load_profile_secret(&store, &profile.id)?);
-        profile.env = configured_runtime_env(&store, &profile.dir, profile.env)?;
+        profile.env = configured_runtime_env(&store, &profile.dir, profile.env, Some(&profile.id))?;
         let mut previous = true;
         let project = store
             .list_projects()
@@ -867,15 +875,39 @@ fn project_groups(
         .map_err(|e| e.to_string())
 }
 
+fn runtime_bins_for(
+    store: &Store,
+    directory: &str,
+    profile: Option<&Id>,
+) -> Result<Vec<String>, String> {
+    let mut bins = match profile {
+        Some(id) => store
+            .profile_runtime_bins(id, directory)
+            .map_err(|error| error.to_string())?,
+        None => Vec::new(),
+    };
+    for path in store
+        .runtime_bins(directory)
+        .map_err(|error| error.to_string())?
+    {
+        if !bins.contains(&path) {
+            bins.push(path);
+        }
+    }
+    Ok(bins)
+}
+
 fn configured_runtime_env(
     store: &Store,
     directory: &str,
     env: Environment,
+    profile: Option<&Id>,
 ) -> Result<Environment, String> {
-    let bins = store
-        .runtime_bins(directory)
-        .map_err(|error| error.to_string())?;
-    benchport_core::runtime_setup::environment(directory, env, &bins)
+    benchport_core::runtime_setup::environment(
+        directory,
+        env,
+        &runtime_bins_for(store, directory, profile)?,
+    )
 }
 
 #[tauri::command]
@@ -886,7 +918,7 @@ async fn inspect_runtime(
 ) -> Result<benchport_core::runtime::RuntimeReport, String> {
     let store = Arc::clone(&state.store);
     tauri::async_runtime::spawn_blocking(move || {
-        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default())?;
+        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default(), None)?;
         benchport_core::runtime::inspect(&dir, &env)
     })
     .await
@@ -930,10 +962,12 @@ async fn install_locked_packages(
     state: tauri::State<'_, AppState>,
     dir: String,
     env: Option<Environment>,
+    profile_id: Option<Id>,
 ) -> Result<benchport_core::runtime::RuntimeReport, String> {
     let store = Arc::clone(&state.store);
     tauri::async_runtime::spawn_blocking(move || {
-        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default())?;
+        let env =
+            configured_runtime_env(&store, &dir, env.unwrap_or_default(), profile_id.as_ref())?;
         benchport_core::runtime_setup::install_locked_npm(&dir, &env)
     })
     .await
@@ -1012,6 +1046,55 @@ fn delete_session(state: tauri::State<'_, AppState>, id: Id) -> Result<(), Strin
 }
 
 #[tauri::command]
+async fn plan_recipe_runtime(
+    state: tauri::State<'_, AppState>,
+    dir: String,
+    profile_id: Id,
+    requirements: Vec<benchport_core::runtime_recipe::Requirement>,
+) -> Result<benchport_core::runtime_recipe::SetupPlan, String> {
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bins = runtime_bins_for(&store, &dir, Some(&profile_id))?;
+        benchport_core::runtime_recipe::plan(&dir, &requirements, &bins)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn apply_recipe_runtime(
+    state: tauri::State<'_, AppState>,
+    dir: String,
+    profile_id: Id,
+    requirements: Vec<benchport_core::runtime_recipe::Requirement>,
+    choices: BTreeMap<String, String>,
+) -> Result<benchport_core::runtime_recipe::SetupPlan, String> {
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _installation = LOCK.lock().map_err(|error| error.to_string())?;
+        let mut bins = runtime_bins_for(&store, &dir, Some(&profile_id))?;
+        for requirement in &requirements {
+            if !choices.contains_key(&requirement.id) {
+                continue;
+            }
+            bins = benchport_core::runtime_recipe::apply(
+                &dir,
+                std::slice::from_ref(requirement),
+                &choices,
+                &bins,
+            )?;
+            store
+                .save_profile_runtime_bins(&profile_id, &dir, &bins)
+                .map_err(|error| error.to_string())?;
+        }
+        benchport_core::runtime_recipe::plan(&dir, &requirements, &bins)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn inspect_recipe(path: String) -> Result<Recipe, String> {
     let path = Path::new(&path);
     let meta = path.metadata().map_err(|error| error.to_string())?;
@@ -1040,12 +1123,26 @@ fn import_recipe(
     if !Path::new(&project.local_ref).is_dir() {
         return Err("Locate the project folder before importing.".into());
     }
+    let runtimes = recipe.runtimes.clone();
     let profile = recipe.into_profile(project.id, project.local_ref)?;
     state
         .store
         .upsert_profile(&profile)
         .map_err(|error| error.to_string())?;
+    save_recipe_requirements(&state.store, &profile, &runtimes)?;
     Ok(profile)
+}
+
+fn save_recipe_requirements(
+    store: &Store,
+    profile: &RunProfile,
+    requirements: &[benchport_core::runtime_recipe::Requirement],
+) -> Result<(), String> {
+    if let Err(error) = store.save_recipe_runtimes(&profile.id, requirements) {
+        let _ = store.delete_profile(&profile.id);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1080,6 +1177,7 @@ fn import_recipe_from_folder(
             .to_string_lossy();
         Project::new(OriginKind::Folder, folder.to_string_lossy(), name)
     });
+    let runtimes = recipe.runtimes.clone();
     let profile = recipe.into_profile(project.id.clone(), project.local_ref.clone())?;
     if is_new {
         state
@@ -1092,6 +1190,12 @@ fn import_recipe_from_folder(
             let _ = state.store.delete_project(&project.id);
         }
         return Err(error.to_string());
+    }
+    if let Err(error) = save_recipe_requirements(&state.store, &profile, &runtimes) {
+        if is_new {
+            let _ = state.store.delete_project(&project.id);
+        }
+        return Err(error);
     }
     Ok(ImportedRecipe { project, profile })
 }
@@ -1113,7 +1217,15 @@ fn export_recipe(
     profile
         .env
         .extend(load_profile_secret(&state.store, &profile.id)?);
-    let recipe = Recipe::from_profile(&profile)?;
+    let mut recipe = Recipe::from_profile(&profile)?;
+    recipe.runtimes = state
+        .store
+        .recipe_runtimes(&profile.id)
+        .map_err(|error| error.to_string())?;
+    if !recipe.runtimes.is_empty() {
+        recipe.version = 2;
+    }
+    recipe.validate()?;
     let bytes = serde_json::to_vec_pretty(&recipe).map_err(|error| error.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .create_new(true)
@@ -1460,6 +1572,8 @@ pub fn run() {
             list_previews,
             revoke_preview,
             inspect_recipe,
+            plan_recipe_runtime,
+            apply_recipe_runtime,
             import_recipe,
             import_recipe_from_folder,
             export_recipe,
@@ -1470,6 +1584,10 @@ pub fn run() {
             set_dependencies,
             launch_order,
             list_sessions,
+            work_sessions::save_work_session,
+            work_sessions::open_session_item,
+            work_sessions::inspect_session_file,
+            work_sessions::export_work_session,
             save_session,
             delete_session,
         ])

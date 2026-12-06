@@ -18,6 +18,7 @@ pub mod process;
 pub mod readiness;
 pub mod recipe;
 pub mod runtime;
+pub mod runtime_recipe;
 pub mod runtime_setup;
 pub mod sessions;
 pub mod supervisor;

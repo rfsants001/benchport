@@ -10,6 +10,12 @@ pub fn environment(
     mut env: BTreeMap<String, String>,
     bins: &[String],
 ) -> Result<BTreeMap<String, String>, String> {
+    if let Some(home) = bins
+        .iter()
+        .find_map(|value| value.strip_prefix("JAVA_HOME="))
+    {
+        env.insert("JAVA_HOME".into(), home.into());
+    }
     if bins.is_empty() {
         return Ok(env);
     }
@@ -55,7 +61,7 @@ pub fn environment(
     Ok(env)
 }
 
-fn find_mise() -> Option<PathBuf> {
+pub(crate) fn find_mise() -> Option<PathBuf> {
     let name = if cfg!(windows) { "mise.exe" } else { "mise" };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let candidate = std::env::split_paths(&path)
@@ -73,7 +79,7 @@ pub fn manager_available() -> bool {
     find_mise().is_some()
 }
 
-fn run(mut command: Command, label: &str, seconds: u64) -> Result<String, String> {
+pub(crate) fn run(mut command: Command, label: &str, seconds: u64) -> Result<String, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

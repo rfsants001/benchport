@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtimes: Vec<crate::runtime_recipe::Requirement>,
     pub name: String,
     pub stack: String,
     pub source: String,
@@ -43,6 +45,7 @@ impl Recipe {
     pub fn from_profile(profile: &RunProfile) -> Result<Self, String> {
         let context = Self {
             version: 1,
+            runtimes: Vec::new(),
             name: profile.name.clone(),
             stack: "Custom".into(),
             source: "Exported from a local Benchport profile".into(),
@@ -76,9 +79,10 @@ impl Recipe {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != 1 {
+        if !matches!(self.version, 1 | 2) || (self.version == 1 && !self.runtimes.is_empty()) {
             return Err("This recipe version is unsupported.".into());
         }
+        crate::runtime_recipe::Requirement::validate_all(&self.runtimes)?;
         if self.name.trim().is_empty() || self.command.trim().is_empty() || self.steps.len() > 20 {
             return Err(
                 "A recipe needs a name, an executable and at most 20 preparation steps.".into(),

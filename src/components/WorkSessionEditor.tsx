@@ -61,7 +61,7 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
     return item.value || "Choose local resource";
   }
   return <section className="project-details">
-    <header className="row wrap"><h2>Saved sessions</h2>
+    <header className="session-section-head"><h2>Saved sessions</h2><div className="row wrap">
       <button className="primary" disabled={blocked} onClick={() => { setSearch(""); setDraft({ name: "", category: "", items: [] }); }}>Create session</button>
       <button disabled={blocked} onClick={() => attempt(async () => {
         const path = await open({ filters });
@@ -73,6 +73,7 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
           return matches.length === 1 ? { ...item, value: matches[0].id } : item;
         }) });
       })}>Import session</button>
+      </div>
     </header>
     {saved.map((session) => <article className="profile" key={session.id}>
       <div className="row wrap">
@@ -108,7 +109,7 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
         </li>;
       })}</ol>}
     </article>)}
-    {draft && <form className="project-details" onSubmit={(event) => {
+    {draft && <form className="session-editor" onSubmit={(event) => {
       event.preventDefault();
       setSaving(true);
       attempt(async () => {
@@ -117,16 +118,17 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
       });
     }}>
       <h3>{draft.id ? "Edit session" : "New session"}</h3>
+      <div className="session-form-grid">
       <label>Find a category <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
       <label>Session category <select required value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })}>
         <option value="">Choose profile</option>
         {categories.filter(([id, label]) => id === draft.category || label.toLowerCase().includes(search.trim().toLowerCase()))
           .map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select></label>
-      {draft.category && <div className="profile-fields">
+      </div>
+      {draft.category && <div className="session-form-grid">
         <label>Session name <input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-        {!!categories.find(([id]) => id === draft.category)?.[2] && <p>Suggested items · {categories.find(([id]) => id === draft.category)?.[2]}</p>}
-        <div className="row wrap">
+        <div className="session-item-picker">
           <label>Item type <select value={kind} onChange={(event) => setKind(event.target.value as SessionKind)}>
             {types.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -134,8 +136,9 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
             id: crypto.randomUUID(), kind, value: "", label: types.find(([value]) => value === kind)![1],
           }] })}>Add item</button>
         </div>
+        {!!categories.find(([id]) => id === draft.category)?.[2] && <p className="session-suggestions">Suggested items · {categories.find(([id]) => id === draft.category)?.[2]}</p>}
       </div>}
-      {draft.items.map((item, index) => <fieldset className="profile profile-fields" key={item.id}>
+      {draft.items.map((item, index) => <fieldset className="profile session-form-grid session-item-fields" key={item.id}>
         <legend>{types.find(([value]) => value === item.kind)?.[1]}</legend>
         <label>Item name <input required value={item.label} onChange={(event) => patch(item.id, { label: event.target.value })} /></label>
         {item.kind === "url" && <>
@@ -174,7 +177,7 @@ export function WorkSessionEditor({ saved, projects, onAddApp, catalog, busy, re
             .map((candidate) => candidate.waits_for === item.id ? { ...candidate, waits_for: null } : candidate) })}>Remove item</button>
         </div>
       </fieldset>)}
-      <div className="row wrap">
+      <div className="row wrap session-form-actions">
         <button className="primary" disabled={blocked || !draft.category || !draft.name.trim()}>Save session</button>
         <button type="button" disabled={saving} onClick={() => setDraft(undefined)}>Cancel</button>
       </div>

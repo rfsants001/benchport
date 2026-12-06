@@ -390,3 +390,60 @@ button { transition: background-color 100ms, border-color 100ms; }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px; }
 .project-grid li { border: 1px solid var(--divider); }
 .group-editor { margin-bottom: 12px; }
+
+.sessions-page > .project-details { max-width: 68rem; }
+.session-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.session-editor {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+}
+.session-editor h3 { margin: 0; }
+.session-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px 16px;
+  max-width: 44rem;
+  align-items: start;
+}
+.session-form-grid label, .session-dependencies > label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.session-form-grid :is(input, select), .session-dependencies > label select {
+  width: 100%;
+  min-width: 0;
+}
+.session-item-picker {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.session-item-picker label { flex: 1 1 9rem; }
+.session-item-picker button { flex: none; }
+.session-suggestions {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-2);
+}
+.session-item-fields { min-inline-size: 0; margin: 0; }
+.session-form-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.session-dependencies {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.session-dependencies > label { width: min(100%, 21rem); }

@@ -49,7 +49,7 @@ export function SessionsPage({ visible, profiles, projects, onAddApp, sessions, 
   }
 
   return (
-    <section className="page" hidden={!visible}>
+    <section className="page sessions-page" hidden={!visible}>
       <header className="page-head"><h1>Sessions</h1></header>
       {error && <p role="alert" className="notice">{error}</p>}
       {sessions.length > 0 && <section className="project-details">
@@ -65,9 +65,9 @@ export function SessionsPage({ visible, profiles, projects, onAddApp, sessions, 
           await deleteSession(session.id);
           setSaved((items) => items.filter((item) => item.id !== session.id));
         })} />
-      <section className="project-details">
+      <section className="project-details session-dependencies">
         <h2>Profile dependencies</h2>
-        <label className="row wrap">Start profile
+        <label>Start profile
           <select value={consumer} onChange={(event) => {
             const id = event.target.value;
             setConsumer(id);

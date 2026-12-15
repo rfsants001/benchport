@@ -25,6 +25,9 @@ impl Project {
     }
 
     pub fn arguments(&self, command: &str, args: &[String]) -> Vec<String> {
+        self.launch_arguments(command, args, false)
+    }
+    pub fn launch_arguments(&self, command: &str, args: &[String], managed: bool) -> Vec<String> {
         let bootstrap = r#"script=$1
 shift
 PATH=$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -53,7 +56,11 @@ exec "$@""#;
             "-c".into(),
             bootstrap.into(),
             "benchport".into(),
-            linux.into(),
+            if managed {
+                format!("printf '[Benchport Linux PID %s]\\n' \"$$\"\n{linux}")
+            } else {
+                linux.into()
+            },
             command.into(),
         ]
         .into_iter()
@@ -137,6 +144,39 @@ mod tests {
         }
         assert!(parse(r"C:\projects\app").is_none());
         assert!(parse(r"\\server\Ubuntu\app").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an installed WSL distribution with procps"]
+    fn samples_wsl_guest() {
+        use crate::process::{ManagedProcess, SpawnSpec};
+        let cwd = std::env::var("BENCHPORT_WSL_TEST_DIR").unwrap();
+        let distro = Project::for_directory(&cwd).unwrap();
+        let mut process = ManagedProcess::spawn(
+            SpawnSpec {
+                cwd,
+                command: "python3".into(),
+                args: vec!["-c".into(), "import time; time.sleep(12)".into()],
+                env: BTreeMap::new(),
+                rows: 25,
+                cols: 80,
+            },
+            100,
+            |_| {},
+        )
+        .unwrap();
+        for _ in 0..80 {
+            if process.linux_pid().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let sample = process
+            .linux_pid()
+            .and_then(|pid| crate::metrics::linux_tree(&distro, pid));
+        process.stop().unwrap();
+        assert!(sample.is_some_and(|s| s.available && s.mem_bytes > 0));
     }
 
     #[cfg(windows)]

@@ -35,11 +35,15 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
-      - name: Test core (headless)
-        run: cargo test -p benchport-core
+      - name: Test workspace (headless)
+        run: cargo test --workspace --locked
 
-      - name: Clippy core
-        run: cargo clippy -p benchport-core -- -D warnings
+      - name: Verify panel cleanup in an isolated process
+        if: runner.os == 'Linux'
+        run: cargo test -p benchport-core --locked release_100_panels -- --ignored --test-threads=1
+
+      - name: Clippy workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   app-build:
     name: app build (${{ matrix.os }})
@@ -75,6 +79,13 @@ jobs:
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Desktop interaction and window-size regressions
+        if: runner.os == 'Linux'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --no-save --ignore-scripts playwright@1.56.1
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/ui/node_modules" node tests/desktop.cjs
 
       - name: Build desktop binary
         run: cargo build -p benchport --locked

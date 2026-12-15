@@ -169,7 +169,7 @@ mod tests {
         let front = Id::new();
         let api = Id::new();
         let deps = vec![dep(&front, &api)];
-        let plan = build_plan(&[front.clone()], &deps, &BTreeSet::new()).unwrap();
+        let plan = build_plan(std::slice::from_ref(&front), &deps, &BTreeSet::new()).unwrap();
         let pos = |id: &Id| plan.iter().position(|s| &s.profile == id).unwrap();
         assert!(
             pos(&api) < pos(&front),
@@ -181,7 +181,12 @@ mod tests {
     fn requesting_consumer_pulls_in_provider() {
         let front = Id::new();
         let api = Id::new();
-        let plan = build_plan(&[front.clone()], &[dep(&front, &api)], &BTreeSet::new()).unwrap();
+        let plan = build_plan(
+            std::slice::from_ref(&front),
+            &[dep(&front, &api)],
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(plan.len(), 2, "the plan includes the transitive provider");
     }
 
@@ -191,7 +196,7 @@ mod tests {
         let a = Id::new();
         let b = Id::new();
         let deps = vec![dep(&a, &b), dep(&b, &a)];
-        let err = build_plan(&[a.clone()], &deps, &BTreeSet::new()).unwrap_err();
+        let err = build_plan(std::slice::from_ref(&a), &deps, &BTreeSet::new()).unwrap_err();
         assert!(
             matches!(err, PlanError::Cycle(_)),
             "a dependency cycle must be rejected before saving"
@@ -204,7 +209,8 @@ mod tests {
         let api = Id::new();
         let mut running = BTreeSet::new();
         running.insert(api.clone());
-        let plan = build_plan(&[front.clone()], &[dep(&front, &api)], &running).unwrap();
+        let plan =
+            build_plan(std::slice::from_ref(&front), &[dep(&front, &api)], &running).unwrap();
         let api_step = plan.iter().find(|s| s.profile == api).unwrap();
         assert_eq!(
             api_step.action,

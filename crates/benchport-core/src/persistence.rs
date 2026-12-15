@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
 /// Current logical schema version. Bump when adding a migration step.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
@@ -108,6 +108,10 @@ impl Store {
                  name        TEXT NOT NULL,
                  icon        TEXT
              );
+             CREATE TABLE IF NOT EXISTS archived_projects (
+                 id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE
+             );
+             CREATE TABLE IF NOT EXISTS pending_secret_cleanup (id TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS run_profiles (
                  id         TEXT PRIMARY KEY,
                  project_id TEXT NOT NULL,
@@ -197,8 +201,17 @@ impl Store {
                  status      TEXT NOT NULL,
                  exit_code   INTEGER,
                  truncated   INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS attempt_context(
+                id TEXT PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,
+                private INTEGER NOT NULL, source TEXT, duration_ms INTEGER, session_name TEXT
              );",
         )?;
+        // Older development catalogs may already contain attempt_context.
+        let has_session:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('attempt_context') WHERE name='session_name')", [], |row| row.get(0))?;
+        if !has_session {
+            tx.execute_batch("ALTER TABLE attempt_context ADD COLUMN session_name TEXT;")?;
+        }
         tx.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -263,13 +276,11 @@ impl Store {
         profile: &Id,
         requirements: &[crate::runtime_recipe::Requirement],
     ) -> Result<()> {
-        if requirements.is_empty() {
-            return Ok(());
-        }
+        crate::runtime_recipe::Requirement::validate_all(requirements).map_err(StoreError::Db)?;
         let json = serde_json::to_string(requirements)
             .map_err(|error| StoreError::Db(error.to_string()))?;
         self.conn.lock().execute(
-            "INSERT INTO recipe_runtimes(profile_id,requirements) VALUES(?1,?2)",
+            "INSERT OR REPLACE INTO recipe_runtimes(profile_id,requirements) VALUES(?1,?2)",
             params![profile.as_str(), json],
         )?;
         Ok(())
@@ -341,11 +352,25 @@ impl Store {
         Ok(())
     }
 
+    pub fn archive(&self, id: &Id, archived: bool) -> Result<()> {
+        let sql = if archived {
+            "INSERT OR IGNORE INTO archived_projects VALUES(?1)"
+        } else {
+            "DELETE FROM archived_projects WHERE id=?1"
+        };
+        self.conn.lock().execute(sql, [id.as_str()])?;
+        Ok(())
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>> {
+        self.projects_by_archive(false)
+    }
+
+    pub fn projects_by_archive(&self, archived: bool) -> Result<Vec<Project>> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare("SELECT id, origin_kind, local_ref, name, icon FROM projects ORDER BY name")?;
-        let rows = stmt.query_map([], |row| {
+            .prepare("SELECT id, origin_kind, local_ref, name, icon FROM projects WHERE (id IN (SELECT id FROM archived_projects))=?1 ORDER BY name")?;
+        let rows = stmt.query_map([archived], |row| {
             let id: String = row.get(0)?;
             let origin: String = row.get(1)?;
             Ok(Project {
@@ -370,20 +395,156 @@ impl Store {
         Ok(())
     }
 
-    /// Repair a moved folder (`Locate folder`): change only `local_ref`,
-    /// preserving identity, name and everything else (A01/P01).
+    /// Commit catalog changes first. A failed keyring operation stays retryable across restarts.
+    pub fn purge(&self, id: &Id, project: bool) -> Result<()> {
+        use crate::sessions::SessionTarget;
+        let sessions = self.sessions()?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let ids = {
+            let mut query = tx.prepare(if project {
+                "SELECT id FROM run_profiles WHERE project_id=?1"
+            } else {
+                "SELECT id FROM run_profiles WHERE id=?1"
+            })?;
+            let rows = query.query_map([id.as_str()], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for profile in &ids {
+            tx.execute("INSERT OR IGNORE INTO pending_secret_cleanup SELECT profile_id FROM profile_secrets WHERE profile_id=?1",[profile])?;
+        }
+        for mut session in sessions {
+            let mut dirty = false;
+            for item in &mut session.items {
+                match &mut item.target {
+                    SessionTarget::RunProfile { value } if ids.contains(value) => value.clear(),
+                    SessionTarget::InstalledApp { value } if project && value == id.as_str() => {
+                        value.clear()
+                    }
+                    SessionTarget::File { app, value }
+                        if project && app.as_deref() == Some(id.as_str()) =>
+                    {
+                        *app = None;
+                        // Never silently substitute the system default for a lost association.
+                        value.clear();
+                    }
+                    _ => continue,
+                }
+                dirty = true;
+            }
+            if dirty {
+                let json = serde_json::to_string(&session.items)
+                    .map_err(|e| StoreError::Db(e.to_string()))?;
+                tx.execute("INSERT OR REPLACE INTO session_compositions(session_id,category,items) VALUES(?1,?2,?3)",params![session.id.as_str(),session.category,json])?;
+            }
+        }
+        tx.execute(
+            if project {
+                "DELETE FROM projects WHERE id=?1"
+            } else {
+                "DELETE FROM run_profiles WHERE id=?1"
+            },
+            [id.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clean_secrets(&self, mut erase: impl FnMut(&Id) -> bool) -> Result<usize> {
+        let pending = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare("SELECT id FROM pending_secret_cleanup")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut left = 0;
+        for key in pending {
+            if erase(&Id::from_string(&key)) {
+                self.conn
+                    .lock()
+                    .execute("DELETE FROM pending_secret_cleanup WHERE id=?1", [key])?;
+            } else {
+                left += 1
+            }
+        }
+        Ok(left)
+    }
+
+    /// Resolve paths by component, preserving explicit external working directories.
+    pub fn relocation(&self, id: &Id, new_ref: &str) -> Result<Vec<(RunProfile, String, String)>> {
+        use std::path::{Component, Path};
+        let project = self
+            .list_projects()?
+            .into_iter()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| StoreError::Db("Project not found".into()))?;
+        let old = Path::new(&project.local_ref);
+        let new = Path::new(new_ref);
+        let portable = project.origin_kind == OriginKind::Portable;
+        let mut plan = Vec::new();
+        for profile in self.list_profiles(id)? {
+            let cwd = Path::new(&profile.dir);
+            let dir = if portable && cwd == old.parent().unwrap_or(old) {
+                new.parent().unwrap_or(new).to_owned()
+            } else if !portable
+                && cwd.starts_with(old)
+                && !cwd.components().any(|c| c == Component::ParentDir)
+            {
+                let tail = cwd.strip_prefix(old).unwrap();
+                if tail.as_os_str().is_empty() {
+                    new.to_owned()
+                } else {
+                    new.join(tail)
+                }
+            } else {
+                cwd.to_owned()
+            };
+            let cmd = if portable && Path::new(&profile.command) == old {
+                new_ref.to_owned()
+            } else {
+                profile.command.clone()
+            };
+            plan.push((profile, dir.to_string_lossy().into_owned(), cmd));
+        }
+        Ok(plan)
+    }
+
     pub fn repair_path(&self, id: &Id, new_ref: &str) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "UPDATE projects SET local_ref = ?2 WHERE id = ?1",
+        let plan = self.relocation(id, new_ref)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE projects SET local_ref=?2 WHERE id=?1",
             params![id.as_str(), new_ref],
         )?;
+        for (profile, dir, cmd) in plan {
+            if dir == profile.dir && cmd == profile.command {
+                continue;
+            }
+            if tx.execute("UPDATE run_profiles SET dir=?2,command=?3,revision=revision+1 WHERE id=?1 AND revision=?4",params![profile.id.as_str(),dir,cmd,profile.revision])?!=1{
+                return Err(StoreError::Db("Profile changed during relocation. Review paths again.".into()))
+            }
+            for sql in [
+                "DELETE FROM profile_runtime_bins WHERE profile_id=?1",
+                "DELETE FROM step_success WHERE profile_id=?1",
+            ] {
+                tx.execute(sql, [profile.id.as_str()])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
     /// Insert or update a run profile keyed by its stable id (P04). Args and the
     /// environment map, preparation steps and readiness are stored as JSON.
     pub fn upsert_profile(&self, p: &RunProfile) -> Result<()> {
+        self.write_profile(p, None)
+    }
+    pub fn write_profile(
+        &self,
+        p: &RunProfile,
+        requirements: Option<&[crate::runtime_recipe::Requirement]>,
+    ) -> Result<()> {
         let args_json =
             serde_json::to_string(&p.args).map_err(|e| StoreError::Db(e.to_string()))?;
         let env_json = serde_json::to_string(&p.env).map_err(|e| StoreError::Db(e.to_string()))?;
@@ -414,18 +575,49 @@ impl Store {
              ON CONFLICT(profile_id) DO UPDATE SET steps_json = excluded.steps_json, readiness_json = excluded.readiness_json",
             params![p.id.as_str(), steps, readiness],
         )?;
+        if let Some(requirements) = requirements {
+            crate::runtime_recipe::Requirement::validate_all(requirements)
+                .map_err(StoreError::Db)?;
+            let json =
+                serde_json::to_string(requirements).map_err(|e| StoreError::Db(e.to_string()))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO recipe_runtimes(profile_id,requirements) VALUES(?1,?2)",
+                params![p.id.as_str(), json],
+            )?;
+            tx.execute(
+                "DELETE FROM profile_runtime_bins WHERE profile_id=?1",
+                [p.id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM step_success WHERE profile_id=?1",
+                [p.id.as_str()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     /// List the profiles of a project, ordered by name (P04).
+    pub fn all_memberships(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT project_id,group_id FROM memberships")?;
+        let mut result = BTreeMap::<String, Vec<String>>::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            result.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        Ok(result)
+    }
     pub fn list_profiles(&self, project_id: &Id) -> Result<Vec<RunProfile>> {
+        self.catalog_profiles(Some(project_id))
+    }
+    pub fn catalog_profiles(&self, project_id: Option<&Id>) -> Result<Vec<RunProfile>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT p.id, p.project_id, p.name, p.revision, p.dir, p.command, p.args_json, p.env_json, o.steps_json, o.readiness_json
-             FROM run_profiles p LEFT JOIN profile_options o ON o.profile_id = p.id WHERE p.project_id = ?1 ORDER BY p.name",
+             FROM run_profiles p LEFT JOIN profile_options o ON o.profile_id = p.id WHERE p.project_id = ?1 OR (?1 IS NULL AND p.project_id NOT IN (SELECT id FROM archived_projects)) ORDER BY p.name",
         )?;
-        let rows = stmt.query_map(params![project_id.as_str()], |row| {
+        let rows = stmt.query_map(params![project_id.map(Id::as_str)], |row| {
             let args_json: String = row.get(6)?;
             let env_json: String = row.get(7)?;
             let args: Vec<String> = serde_json::from_str(&args_json).unwrap_or_default();
@@ -598,6 +790,38 @@ mod tests {
         Project::new(OriginKind::Folder, "/home/dev/storefront", "Storefront")
     }
 
+    /// Time only catalog reads and serialization, excluding fixture creation and IPC.
+    #[test]
+    fn bulk_catalog_scales_to_500() {
+        use std::time::Instant;
+        let db = Store::open_in_memory().unwrap();
+        let mut previous = 0;
+        for size in [10, 100, 500] {
+            for i in previous..size {
+                let dir = format!("/projects/{i}");
+                let p = Project::new(OriginKind::Folder, &dir, format!("Project {i}"));
+                db.upsert_project(&p).unwrap();
+                db.upsert_profile(&RunProfile::new(p.id.clone(), "Dev", &dir, "node", vec![]))
+                    .unwrap();
+            }
+            previous = size;
+            let mut times = Vec::new();
+            for _ in 0..21 {
+                let start = Instant::now();
+                let profiles = db.catalog_profiles(None).unwrap();
+                let memberships = db.all_memberships().unwrap();
+                assert_eq!(profiles.len(), size);
+                std::hint::black_box(serde_json::to_vec(&(profiles, memberships)).unwrap());
+                times.push(start.elapsed());
+            }
+            times.sort();
+            eprintln!(
+                "{size} profiles · median {:?} · p95 {:?}",
+                times[10], times[19]
+            );
+        }
+    }
+
     #[test]
     fn migrate_sets_schema_version() {
         let store = Store::open_in_memory().unwrap();
@@ -626,6 +850,48 @@ mod tests {
         let listed = store.list_projects().unwrap();
         assert_eq!(listed.len(), 1, "same id must update, not duplicate");
         assert_eq!(listed[0].name, "Store");
+    }
+
+    #[test]
+    fn relocate_profile_paths_and_keep_external_dirs() {
+        let db = Store::open_in_memory().unwrap();
+        let p = sample();
+        db.upsert_project(&p).unwrap();
+        for path in [
+            "/home/dev/storefront",
+            "/home/dev/storefront/api",
+            "/home/dev/storefront2",
+        ] {
+            db.upsert_profile(&RunProfile::new(p.id.clone(), path, path, "npm", vec![]))
+                .unwrap();
+        }
+        db.repair_path(&p.id, "/moved").unwrap();
+        let profiles = db.list_profiles(&p.id).unwrap();
+        for path in ["/moved", "/moved/api", "/home/dev/storefront2"] {
+            assert!(profiles
+                .iter()
+                .any(|x| std::path::Path::new(&x.dir) == std::path::Path::new(path)));
+        }
+    }
+
+    #[test]
+    fn archive_restore_and_retry_vault_cleanup() {
+        let db = Store::open_in_memory().unwrap();
+        let p = sample();
+        db.upsert_project(&p).unwrap();
+        let profile = RunProfile::new(p.id.clone(), "dev", "/dev", "npm", vec![]);
+        db.upsert_profile(&profile).unwrap();
+        db.mark_profile_secret(&profile.id).unwrap();
+        db.save_session("sample".into(), vec![profile.id.clone()])
+            .unwrap();
+        db.archive(&p.id, true).unwrap();
+        assert!(db.list_projects().unwrap().is_empty());
+        db.archive(&p.id, false).unwrap();
+        assert_eq!(db.list_profiles(&p.id).unwrap().len(), 1);
+        db.purge(&p.id, true).unwrap();
+        assert_eq!(db.sessions().unwrap()[0].items[0].target.value(), "");
+        assert_eq!(db.clean_secrets(|_| false).unwrap(), 1);
+        assert_eq!(db.clean_secrets(|id| id == &profile.id).unwrap(), 0);
     }
 
     #[test]

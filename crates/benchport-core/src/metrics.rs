@@ -36,6 +36,7 @@ impl Sample {
 /// Holds a persistent `System` so CPU deltas are meaningful across samples.
 pub struct Sampler {
     sys: System,
+    refreshed: Option<std::time::Instant>,
 }
 
 impl Default for Sampler {
@@ -46,14 +47,23 @@ impl Default for Sampler {
 
 impl Sampler {
     pub fn new() -> Self {
-        Sampler { sys: System::new() }
+        Sampler {
+            sys: System::new(),
+            refreshed: None,
+        }
     }
 
     /// Sample the tree rooted at `root_pid`. Call repeatedly (≈1 Hz) on the same
     /// `Sampler` for accurate CPU; the first reading after a process starts may
     /// report 0% CPU by construction.
     pub fn sample_tree(&mut self, root_pid: u32) -> Sample {
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        if self
+            .refreshed
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250))
+        {
+            self.sys.refresh_processes(ProcessesToUpdate::All, true);
+            self.refreshed = Some(std::time::Instant::now());
+        }
         let root = Pid::from_u32(root_pid);
         if self.sys.process(root).is_none() {
             return Sample::unavailable(root_pid);
@@ -93,6 +103,59 @@ impl Sampler {
     }
 }
 
+/// procps reports CPU averaged over each guest process lifetime.
+pub fn linux_tree(project: &crate::wsl::Project, pid: u32) -> Option<Sample> {
+    let mut cmd = std::process::Command::new(project.executable());
+    cmd.args([
+        "--distribution",
+        &project.distro,
+        "--exec",
+        "/usr/bin/env",
+        "LC_ALL=C",
+        "ps",
+        "-e",
+        "-o",
+        "pid=,ppid=,rss=,pcpu=",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output =
+        crate::runtime::bounded_output(cmd, std::time::Duration::from_secs(3), 1024 * 1024)?;
+    parse_guest(&output, pid)
+}
+
+fn parse_guest(output: &str, root: u32) -> Option<Sample> {
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    let mut stats = HashMap::new();
+    for line in output.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(pid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let parent = fields.next()?.parse::<u32>().ok()?;
+        let rss = fields.next()?.parse::<u64>().ok()?;
+        let cpu = fields.next()?.parse::<f32>().ok()?;
+        children.entry(parent).or_default().push(pid);
+        stats.insert(pid, (rss, cpu));
+    }
+    let mut todo = vec![root];
+    let mut sample = Sample::unavailable(root);
+    while let Some(pid) = todo.pop() {
+        if let Some((mem, cpu)) = stats.remove(&pid) {
+            sample.available = true;
+            sample.mem_bytes += mem * 1024;
+            sample.cpu_percent += cpu;
+            if let Some(kids) = children.remove(&pid) {
+                todo.extend(kids)
+            }
+        }
+    }
+    sample.available.then_some(sample)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +168,15 @@ mod tests {
         assert!(s.available, "the running test process must be observable");
         assert!(s.mem_bytes > 0, "a live process reports non-zero memory");
         assert!(s.cpu_percent >= 0.0);
+    }
+
+    #[test]
+    fn sums_linux_children_without_including_windows_or_siblings() {
+        let ps = "21 1 100 1.5\n22 21 90 3.0\n23 1 125 2.1";
+        let sample = parse_guest(ps, 21).unwrap();
+        assert_eq!(sample.mem_bytes, 190 * 1024);
+        assert_eq!(sample.cpu_percent, 4.5);
+        assert!(parse_guest(ps, 99).is_none());
     }
 
     #[test]

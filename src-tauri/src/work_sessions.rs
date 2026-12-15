@@ -1,6 +1,7 @@
 use benchport_core::sessions::{validate_composition, SavedSession, SessionItem, SessionTarget};
 use benchport_core::Id;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::{io::Read, path::Path};
 use tauri_plugin_opener::OpenerExt;
 
@@ -140,11 +141,21 @@ pub struct PortableSession {
     name: String,
     category: String,
     items: Vec<SessionItem>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hints: BTreeMap<String, Hint>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Hint {
+    relative: Option<String>,
+    app: Option<String>,
+    profile: Option<String>,
 }
 
 impl PortableSession {
     fn validate(&mut self) -> Result<(), String> {
-        if self.kind != "benchport.session" || self.version != 1 {
+        if self.kind != "benchport.session" || !matches!(self.version, 1 | 2) {
             return Err("Unsupported Benchport session format.".into());
         }
         validate_composition(&self.name, &self.category, &self.items)?;
@@ -187,15 +198,62 @@ pub fn export_work_session(
     id: Id,
     path: String,
     include_links: bool,
+    root: Option<String>,
 ) -> Result<(), String> {
     let session = find_session(&state, &id)?;
     let mut items = session.items;
     if !include_links {
         items.retain(|item| !matches!(item.target, SessionTarget::Url { .. }));
     }
+    let mut hints = BTreeMap::new();
+    if let Some(base) = root {
+        let root = Path::new(&base).canonicalize().map_err(|e| e.to_string())?;
+        let apps = state.store.list_projects().map_err(|e| e.to_string())?;
+        let profiles = state
+            .store
+            .catalog_profiles(None)
+            .map_err(|e| e.to_string())?;
+        for item in &items {
+            let mut hint = Hint::default();
+            if matches!(
+                item.target,
+                SessionTarget::File { .. } | SessionTarget::Folder { .. }
+            ) && !item.target.value().is_empty()
+            {
+                hint.relative =
+                    Path::new(item.target.value())
+                        .canonicalize()
+                        .ok()
+                        .and_then(|path| {
+                            path.strip_prefix(&root)
+                                .ok()
+                                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                        });
+            }
+            let app = match &item.target {
+                SessionTarget::InstalledApp { value } => Some(value),
+                SessionTarget::File { app, .. } => app.as_ref(),
+                _ => None,
+            };
+            hint.app = apps
+                .iter()
+                .find(|p| Some(p.id.as_str()) == app.map(String::as_str))
+                .map(|p| p.name.clone());
+            if let SessionTarget::RunProfile { value } = &item.target {
+                hint.profile = profiles
+                    .iter()
+                    .find(|p| p.id.as_str() == value)
+                    .map(|p| p.name.clone());
+            }
+            if hint.relative.is_some() || hint.app.is_some() || hint.profile.is_some() {
+                hints.insert(item.id.to_string(), hint);
+            }
+        }
+    }
     let mut doc = PortableSession {
         kind: "benchport.session".into(),
-        version: 1,
+        version: if hints.is_empty() { 1 } else { 2 },
+        hints,
         name: session.name,
         category: session.category,
         items,
@@ -212,4 +270,98 @@ pub fn export_work_session(
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.persist(path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn resolve_session_root(
+    root: String,
+    paths: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let base = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    if !base.is_dir() || paths.len() > 100 {
+        return Err("Choose a folder and at most 100 items.".into());
+    }
+    let mut result = BTreeMap::new();
+    for (id, relative) in paths {
+        if Path::new(&relative)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        if let Ok(path) = base.join(relative).canonicalize() {
+            if path.starts_with(&base) {
+                result.insert(id, path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn session_checks(
+    state: tauri::State<'_, super::AppState>,
+    id: Id,
+) -> Result<BTreeMap<String, String>, String> {
+    let session = find_session(&state, &id)?;
+    let apps = state.store.list_projects().map_err(|e| e.to_string())?;
+    let profiles = state
+        .store
+        .catalog_profiles(None)
+        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_ok = |id: &str| {
+            apps.iter().any(|app| {
+                app.id.as_str() == id
+                    && app.origin_kind == benchport_core::OriginKind::InstalledApp
+                    && super::validate_origin(Path::new(&app.local_ref), &app.origin_kind).is_ok()
+            })
+        };
+        let mut missing = BTreeMap::new();
+        for item in &session.items {
+            let ready = match &item.target {
+                SessionTarget::InstalledApp { value } => app_ok(value),
+                SessionTarget::File { value, app } => {
+                    Path::new(value).is_file() && app.as_deref().is_none_or(app_ok)
+                }
+                SessionTarget::Folder { value } => Path::new(value).is_dir(),
+                SessionTarget::Url { value } => web_url(value).is_ok(),
+                SessionTarget::RunProfile { value } => profiles
+                    .iter()
+                    .any(|p| p.id.as_str() == value && Path::new(&p.dir).is_dir()),
+            };
+            if !ready {
+                missing.insert(
+                    item.id.to_string(),
+                    "Locate resource or update its binding".to_owned(),
+                );
+            }
+        }
+        for item in &session.items {
+            if let Some(provider) = &item.waits_for {
+                let check = session
+                    .items
+                    .iter()
+                    .find(|i| &i.id == provider)
+                    .and_then(|i| profiles.iter().find(|p| p.id.as_str() == i.target.value()))
+                    .and_then(|p| p.readiness.as_ref());
+                if check.is_none() || missing.contains_key(provider.as_str()) {
+                    missing.insert(item.id.to_string(), "Check provider and readiness".into());
+                }
+            }
+        }
+        missing
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn portable_paths_cannot_leave_selected_root() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("media")).unwrap();
+    let paths = BTreeMap::from([("ok".into(), "media".into()), ("no".into(), "..".into())]);
+    let resolved = resolve_session_root(dir.path().to_string_lossy().into_owned(), paths).unwrap();
+    assert!(resolved.contains_key("ok"));
+    assert_eq!(resolved.len(), 1);
 }

@@ -21,6 +21,10 @@ pub struct Attempt {
     pub status: String,
     pub exit_code: Option<i32>,
     pub truncated: bool,
+    pub source: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub private: bool,
+    pub session_name: Option<String>,
 }
 
 impl Attempt {
@@ -46,6 +50,10 @@ impl Attempt {
             status: "running".into(),
             exit_code: None,
             truncated: false,
+            source: None,
+            duration_ms: None,
+            private: false,
+            session_name: None,
         }
     }
 }
@@ -65,6 +73,8 @@ fn redact(mut text: String, secrets: &[String]) -> String {
 
 pub struct History {
     directory: PathBuf,
+    private: std::sync::atomic::AtomicBool,
+    retention: std::sync::atomic::AtomicI64,
 }
 
 impl History {
@@ -74,15 +84,39 @@ impl History {
             "UPDATE attempts SET status = 'interrupted' WHERE status = 'running'",
             [],
         )?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            private: false.into(),
+            retention: RETAIN_ATTEMPTS.into(),
+        })
+    }
+
+    pub fn options(&self, private: bool, retain: i64) {
+        self.private
+            .store(private, std::sync::atomic::Ordering::Release);
+        self.retention
+            .store(retain.clamp(10, 500), std::sync::atomic::Ordering::Release)
     }
 
     pub fn start(&self, store: &Store, attempt: &Attempt) -> Result<(), StoreError> {
-        store.history_conn().execute(
+        let mut conn = store.history_conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO attempts(id, project_id, project, profile, command, directory, started_ms, status)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![attempt.id.as_str(), attempt.project_id, attempt.project, attempt.profile, attempt.command, attempt.directory, attempt.started_ms, attempt.status],
         )?;
+        let private = self.private.load(std::sync::atomic::Ordering::Acquire);
+        tx.execute(
+            "INSERT INTO attempt_context(id,private,source,session_name) VALUES(?1,?2,?3,?4)",
+            params![
+                attempt.id.as_str(),
+                private,
+                attempt.source,
+                attempt.session_name
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -101,7 +135,16 @@ impl History {
             ProcState::Stopped => ("stopped", None),
             _ => return Ok(()),
         };
-        let output = redact(output, secrets);
+        let private: bool = store.history_conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempt_context WHERE id=?1 AND private)",
+            [id.as_str()],
+            |r| r.get(0),
+        )?;
+        let output = if private {
+            String::new()
+        } else {
+            redact(output, secrets)
+        };
         let mut start = output.len().saturating_sub(OUTPUT_BYTES);
         while !output.is_char_boundary(start) {
             start += 1;
@@ -125,11 +168,19 @@ impl History {
             "UPDATE attempts SET status = ?2, exit_code = ?3, truncated = ?4 WHERE id = ?1",
             params![id.as_str(), status, code, truncated],
         )?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        connection.execute("UPDATE attempt_context SET duration_ms=MAX(0, ?2-(SELECT started_ms FROM attempts WHERE id=?1)) WHERE id=?1",params![id.as_str(),now])?;
         let mut old = connection.prepare(
             "SELECT id FROM attempts WHERE status <> 'running' ORDER BY started_ms DESC, rowid DESC LIMIT -1 OFFSET ?1",
         )?;
         let expired = old
-            .query_map([RETAIN_ATTEMPTS], |row| row.get::<_, String>(0))?
+            .query_map(
+                [self.retention.load(std::sync::atomic::Ordering::Acquire)],
+                |row| row.get::<_, String>(0),
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         for id in expired {
             connection.execute("DELETE FROM attempts WHERE id = ?1", [&id])?;
@@ -141,23 +192,30 @@ impl History {
     pub fn list(&self, store: &Store) -> Result<Vec<Attempt>, StoreError> {
         let connection = store.history_conn();
         let mut query = connection.prepare(
-            "SELECT id, project_id, project, profile, command, directory, started_ms, status, exit_code, truncated
-             FROM attempts ORDER BY started_ms DESC, rowid DESC LIMIT ?1",
+            "SELECT a.id, project_id, project, profile, command, directory, started_ms, status, exit_code, truncated, c.source, c.duration_ms, COALESCE(c.private,0), c.session_name
+             FROM attempts a LEFT JOIN attempt_context c ON a.id=c.id ORDER BY started_ms DESC, a.rowid DESC LIMIT ?1",
         )?;
-        let attempts = query.query_map([RETAIN_ATTEMPTS], |row| {
-            Ok(Attempt {
-                id: Id::from_string(row.get::<_, String>(0)?),
-                project_id: row.get(1)?,
-                project: row.get(2)?,
-                profile: row.get(3)?,
-                command: row.get(4)?,
-                directory: row.get(5)?,
-                started_ms: row.get(6)?,
-                status: row.get(7)?,
-                exit_code: row.get(8)?,
-                truncated: row.get(9)?,
-            })
-        })?;
+        let attempts = query.query_map(
+            [self.retention.load(std::sync::atomic::Ordering::Acquire)],
+            |row| {
+                Ok(Attempt {
+                    id: Id::from_string(row.get::<_, String>(0)?),
+                    project_id: row.get(1)?,
+                    project: row.get(2)?,
+                    profile: row.get(3)?,
+                    command: row.get(4)?,
+                    directory: row.get(5)?,
+                    started_ms: row.get(6)?,
+                    status: row.get(7)?,
+                    exit_code: row.get(8)?,
+                    truncated: row.get(9)?,
+                    source: row.get(10)?,
+                    duration_ms: row.get(11)?,
+                    private: row.get(12)?,
+                    session_name: row.get(13)?,
+                })
+            },
+        )?;
         Ok(attempts.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -194,6 +252,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_run_does_not_store_output() {
+        let db = Store::open_in_memory().unwrap();
+        let root = std::env::temp_dir().join(Id::new().to_string());
+        let h = History::open(root.clone(), &db).unwrap();
+        let attempt = Attempt::new(
+            "p".into(),
+            "Project".into(),
+            "dev".into(),
+            "test",
+            "/demo",
+            &[],
+        );
+        h.options(true, 10);
+        h.start(&db, &attempt).unwrap();
+        h.options(false, 10);
+        h.finish(
+            &db,
+            &attempt.id,
+            &ProcState::Completed { code: 0 },
+            "private log".into(),
+            false,
+            &[],
+        )
+        .unwrap();
+        assert!(h.list(&db).unwrap()[0].private);
+        assert_eq!(h.output(&db, attempt.id.as_str()).unwrap().unwrap(), "");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn completed_attempt_and_redacted_output_survive_reopen() {
         let dir = std::env::temp_dir().join(format!("benchport-test-{}", Id::new()));
         fs::create_dir_all(&dir).unwrap();
@@ -201,7 +289,7 @@ mod tests {
         let store = Store::open(db.to_str().unwrap()).unwrap();
         let history = History::open(dir.join("spool"), &store).unwrap();
         let secrets = ["token123".to_owned()];
-        let attempt = Attempt::new(
+        let mut attempt = Attempt::new(
             "p".into(),
             "Project".into(),
             "Test".into(),
@@ -209,6 +297,7 @@ mod tests {
             "/work/token123",
             &secrets,
         );
+        attempt.session_name = Some("Daily work".into());
         history.start(&store, &attempt).unwrap();
         assert!(history
             .output(&store, attempt.id.as_str())
@@ -239,6 +328,7 @@ mod tests {
         let history = History::open(dir.join("spool"), &store).unwrap();
         let attempts = history.list(&store).unwrap();
         assert_eq!(attempts[0].status, "interrupted");
+        assert_eq!(attempts[1].session_name.as_deref(), Some("Daily work"));
         assert_eq!(attempts[1].exit_code, Some(0));
         assert_eq!(attempts[1].directory, "/work/[redacted]");
         assert_eq!(

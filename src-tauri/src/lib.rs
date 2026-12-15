@@ -4,6 +4,7 @@
 //! commands to the WebView and forwards process output as events. All process
 //! ownership, PTY handling and lifecycle live in the core crate.
 
+mod instance;
 mod preview;
 mod vpn;
 mod work_sessions;
@@ -42,18 +43,21 @@ pub struct CommandOption {
 }
 
 struct AppState {
+    _catalog_lock: std::fs::File,
+    capture_context: AtomicBool,
     supervisor: Arc<Supervisor>,
     store: Arc<Store>,
     history: Arc<History>,
     previews: preview::Previews,
     tracked: Arc<Mutex<HashMap<Id, TrackedRun>>>,
-    preparing: Arc<Mutex<std::collections::HashSet<Id>>>,
+    preparing: Arc<Mutex<HashMap<Id, Arc<AtomicBool>>>>,
     confirming_quit: AtomicBool,
     tray_available: bool,
 }
 
 #[derive(Clone, Deserialize)]
 struct RunContext {
+    session_name: Option<String>,
     project_id: String,
     project: String,
     profile: String,
@@ -61,6 +65,7 @@ struct RunContext {
 }
 
 struct TrackedRun {
+    closed: bool,
     context: RunContext,
     command: String,
     directory: String,
@@ -75,14 +80,16 @@ struct TrackedRun {
 
 impl TrackedRun {
     fn new_attempt(&self) -> Attempt {
-        Attempt::new(
+        let mut attempt = Attempt::new(
             self.context.project_id.clone(),
             self.context.project.clone(),
             self.context.profile.clone(),
             &self.command,
             &self.directory,
             &self.secrets,
-        )
+        );
+        attempt.session_name = self.context.session_name.clone();
+        attempt
     }
 }
 
@@ -104,6 +111,20 @@ fn archive_run(
         run.observed_exit = None;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    format!(
+        "Benchport {} / {}",
+        env!("CARGO_PKG_VERSION"),
+        env!("BENCHPORT_REVISION")
+    )
+}
+#[tauri::command]
+fn history_options(state: tauri::State<'_, AppState>, private: bool, retain: i64, context: bool) {
+    state.history.options(private, retain);
+    state.capture_context.store(context, Ordering::Release);
 }
 
 #[tauri::command]
@@ -211,19 +232,15 @@ fn load_profile_secret(store: &Store, profile: &Id) -> Result<Environment, Strin
         .map_err(|_| "The credential store returned an invalid profile secret.".to_owned())
 }
 
-fn erase_profile_secret(store: &Store, profile: &Id) -> Result<(), String> {
-    if !store
-        .profile_has_secrets(profile)
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(());
-    }
+fn erase_profile_secret(profile: &Id) -> Result<(), String> {
     match keyring_entry(profile)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err("Could not remove the profile secret from the credential store.".into()),
     }
 }
 
+// Preserve the named IPC arguments used by desktop clients.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_run(
     state: tauri::State<'_, AppState>,
@@ -236,6 +253,11 @@ async fn start_run(
     context: Option<RunContext>,
     readiness: Option<Readiness>,
 ) -> Result<String, String> {
+    if !Path::new(&cwd).is_dir() {
+        return Err(format!(
+            "Working directory unavailable. Locate this folder first: {cwd}"
+        ));
+    }
     let mut environment = env.unwrap_or_default();
     if let Some(profile) = context
         .as_ref()
@@ -281,6 +303,7 @@ async fn start_run(
             .map_err(|error| error.to_string());
     };
     let mut run = TrackedRun {
+        closed: false,
         context,
         command: spec.command.clone(),
         directory: spec.cwd.clone(),
@@ -299,7 +322,21 @@ async fn start_run(
         readiness_tail: String::new(),
         marker_seen: false,
     };
-    let attempt = run.new_attempt();
+    let mut attempt = run.new_attempt();
+    if state.capture_context.load(Ordering::Acquire) {
+        let (dir, command, env) = (spec.cwd.clone(), spec.command.clone(), spec.env.clone());
+        attempt.source = tauri::async_runtime::spawn_blocking(move || {
+            benchport_core::runtime::execution_context(&dir, &command, &env)
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|label| {
+            !run.secrets
+                .iter()
+                .any(|secret| !secret.is_empty() && label.contains(secret))
+        });
+    }
     state
         .history
         .start(&state.store, &attempt)
@@ -325,6 +362,23 @@ async fn start_run(
             Err(error.to_string())
         }
     }
+}
+
+#[tauri::command]
+fn close_run(state: tauri::State<'_, AppState>, run_id: Id) -> Result<(), String> {
+    let mut tracked = state.tracked.lock();
+    if matches!(
+        state.supervisor.state(&run_id),
+        Some(ProcState::Running | ProcState::Starting)
+    ) {
+        return Err("Stop this run before closing.".into());
+    }
+    if let Some(run) = tracked.get_mut(&run_id) {
+        run.closed = true
+    } else {
+        state.supervisor.forget_finished(&run_id)
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -499,8 +553,14 @@ fn replay_output(
 
 /// Sample CPU/memory for a run's process tree (P06/P12/T07).
 #[tauri::command]
-fn sample_run(state: tauri::State<'_, AppState>, run_id: String) -> Option<Sample> {
-    state.supervisor.sample(&Id::from_string(run_id))
+async fn sample_run(
+    state: tauri::State<'_, AppState>,
+    run_id: String,
+) -> Result<Option<Sample>, String> {
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || supervisor.sample(&Id::from_string(run_id)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// List registered projects (P01/P20 — the catalog persists across restarts).
@@ -597,18 +657,87 @@ fn open_installed_app(
     }
 }
 
-/// Remove a project from the catalog; its files are untouched (A01).
 #[tauri::command]
-fn remove_project(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    let id = Id::from_string(id);
-    let profiles = state
-        .store
-        .list_profiles(&id)
-        .map_err(|error| error.to_string())?;
-    for profile in profiles {
-        erase_profile_secret(&state.store, &profile.id)?;
+fn open_local_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let addr = tauri::Url::parse(&url).map_err(|_| "Invalid local URL")?;
+    if !matches!(addr.scheme(), "http" | "https")
+        || !matches!(addr.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        || !addr.username().is_empty()
+        || addr.password().is_some()
+    {
+        return Err("Choose a loopback web address.".into());
     }
-    state.store.delete_project(&id).map_err(|e| e.to_string())
+    app.opener()
+        .open_url(addr.to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_archived(state: tauri::State<'_, AppState>) -> Result<Vec<Project>, String> {
+    state
+        .store
+        .projects_by_archive(true)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn set_archived(state: tauri::State<'_, AppState>, id: Id, archived: bool) -> Result<(), String> {
+    state
+        .store
+        .archive(&id, archived)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn cleanup_credentials(state: tauri::State<'_, AppState>) -> Result<usize, String> {
+    state
+        .store
+        .clean_secrets(|key| erase_profile_secret(key).is_ok())
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn count_credentials(
+    state: tauri::State<'_, AppState>,
+    profiles: Vec<Id>,
+) -> Result<usize, String> {
+    let mut count = 0;
+    for id in profiles {
+        if state
+            .store
+            .profile_has_secrets(&id)
+            .map_err(|e| e.to_string())?
+        {
+            count += 1
+        }
+    }
+    Ok(count)
+}
+#[tauri::command]
+fn remove_project(state: tauri::State<'_, AppState>, id: Id) -> Result<(), String> {
+    state.store.purge(&id, true).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn preview_move(
+    state: tauri::State<'_, AppState>,
+    id: Id,
+    new_ref: String,
+) -> Result<Vec<String>, String> {
+    let plan = state
+        .store
+        .relocation(&id, &new_ref)
+        .map_err(|err| err.to_string())?;
+    Ok(plan
+        .into_iter()
+        .map(|(p, dir, command)| {
+            let status = if !Path::new(&dir).is_dir() {
+                "[!] Missing"
+            } else if p.dir == dir && p.command == command {
+                "[=] Keep"
+            } else {
+                "[>] Update"
+            };
+            format!("{status} {} · {} → {dir} · {command}", p.name, p.dir)
+        })
+        .collect())
 }
 
 /// Repair a moved folder, preserving identity (`Locate folder`, P01/A01).
@@ -644,7 +773,13 @@ fn list_profiles(
         .map_err(|e| e.to_string())
 }
 
-/// Save a run profile so a project remembers a named command (P04).
+#[tauri::command]
+fn cancel_preparation(state: tauri::State<'_, AppState>, profile_id: Id) {
+    if let Some(flag) = state.preparing.lock().get(&profile_id) {
+        flag.store(true, Ordering::Release)
+    }
+}
+
 #[tauri::command]
 async fn prepare_profile(
     state: tauri::State<'_, AppState>,
@@ -663,8 +798,13 @@ async fn prepare_profile(
     if profile.steps.is_empty() {
         return Ok(());
     }
-    if !state.preparing.lock().insert(profile.id.clone()) {
-        return Err("This profile is already preparing.".into());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut preparing = state.preparing.lock();
+        if preparing.contains_key(&profile.id) {
+            return Err("This profile is already preparing.".into());
+        }
+        preparing.insert(profile.id.clone(), cancelled.clone());
     }
     let preparing = Arc::clone(&state.preparing);
     let store = Arc::clone(&state.store);
@@ -687,11 +827,17 @@ async fn prepare_profile(
         steps.sort_by_key(|step| step.position);
         let secrets: Vec<_> = profile.env.values().cloned().collect();
         for step in steps {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Launch cancelled.".into());
+            }
             let StepDecision::Run { signature } =
                 preparation::decide(&profile, step, &store, previous, skip_optional)?
             else {
                 continue;
             };
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Launch cancelled.".into());
+            }
             preparation::invalidate(&store, &profile.id, &step.id)
                 .map_err(|error| error.to_string())?;
             let entry = Attempt::new(
@@ -734,6 +880,8 @@ async fn prepare_profile(
     result.map_err(|error| error.to_string())?
 }
 
+// Preserve the named IPC arguments used by desktop clients.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn save_profile(
     state: tauri::State<'_, AppState>,
@@ -797,8 +945,7 @@ async fn save_profile(
 #[tauri::command]
 fn delete_profile(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let id = Id::from_string(id);
-    erase_profile_secret(&state.store, &id)?;
-    state.store.delete_profile(&id).map_err(|e| e.to_string())
+    state.store.purge(&id, false).map_err(|e| e.to_string())
 }
 
 /// List all groups (P03).
@@ -915,10 +1062,12 @@ async fn inspect_runtime(
     state: tauri::State<'_, AppState>,
     dir: String,
     env: Option<Environment>,
+    profile_id: Option<Id>,
 ) -> Result<benchport_core::runtime::RuntimeReport, String> {
     let store = Arc::clone(&state.store);
     tauri::async_runtime::spawn_blocking(move || {
-        let env = configured_runtime_env(&store, &dir, env.unwrap_or_default(), None)?;
+        let env =
+            configured_runtime_env(&store, &dir, env.unwrap_or_default(), profile_id.as_ref())?;
         benchport_core::runtime::inspect(&dir, &env)
     })
     .await
@@ -931,6 +1080,7 @@ async fn configure_runtime(
     state: tauri::State<'_, AppState>,
     dir: String,
     env: Option<Environment>,
+    profile_id: Option<Id>,
 ) -> Result<benchport_core::runtime::RuntimeReport, String> {
     let store = Arc::clone(&state.store);
     let workspace = app
@@ -939,18 +1089,19 @@ async fn configure_runtime(
         .map_err(|error| error.to_string())?
         .join("runtime-setup");
     tauri::async_runtime::spawn_blocking(move || {
-        let current = store
-            .runtime_bins(&dir)
-            .map_err(|error| error.to_string())?;
+        let current = runtime_bins_for(&store, &dir, profile_id.as_ref())?;
         let (bins, report) = benchport_core::runtime_setup::configure(
             &dir,
             &env.unwrap_or_default(),
             &workspace,
             &current,
         )?;
-        store
-            .save_runtime_bins(&dir, &bins)
-            .map_err(|error| error.to_string())?;
+        if let Some(id) = profile_id {
+            store.save_profile_runtime_bins(&id, &dir, &bins)
+        } else {
+            store.save_runtime_bins(&dir, &bins)
+        }
+        .map_err(|error| error.to_string())?;
         Ok(report)
     })
     .await
@@ -1108,41 +1259,64 @@ fn inspect_recipe(path: String) -> Result<Recipe, String> {
 }
 
 #[tauri::command]
-fn import_recipe(
-    state: tauri::State<'_, AppState>,
-    recipe: Recipe,
-    project_id: String,
-) -> Result<RunProfile, String> {
-    let project = state
-        .store
-        .list_projects()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .find(|item| item.id.as_str() == project_id && item.origin_kind == OriginKind::Folder)
-        .ok_or_else(|| "Choose a registered folder project.".to_owned())?;
-    if !Path::new(&project.local_ref).is_dir() {
-        return Err("Locate the project folder before importing.".into());
-    }
-    let runtimes = recipe.runtimes.clone();
-    let profile = recipe.into_profile(project.id, project.local_ref)?;
+fn catalog_profiles(state: tauri::State<'_, AppState>) -> Result<Vec<RunProfile>, String> {
     state
         .store
-        .upsert_profile(&profile)
-        .map_err(|error| error.to_string())?;
-    save_recipe_requirements(&state.store, &profile, &runtimes)?;
-    Ok(profile)
+        .catalog_profiles(None)
+        .map_err(|e| e.to_string())
 }
-
-fn save_recipe_requirements(
-    store: &Store,
-    profile: &RunProfile,
-    requirements: &[benchport_core::runtime_recipe::Requirement],
+#[tauri::command]
+fn all_memberships(
+    state: tauri::State<'_, AppState>,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    state.store.all_memberships().map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn recipe_requirements(
+    state: tauri::State<'_, AppState>,
+    profile_id: Id,
+) -> Result<Vec<benchport_core::runtime_recipe::Requirement>, String> {
+    state
+        .store
+        .recipe_runtimes(&profile_id)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn save_requirements(
+    state: tauri::State<'_, AppState>,
+    profile_id: Id,
+    requirements: Vec<benchport_core::runtime_recipe::Requirement>,
 ) -> Result<(), String> {
-    if let Err(error) = store.save_recipe_runtimes(&profile.id, requirements) {
-        let _ = store.delete_profile(&profile.id);
-        return Err(error.to_string());
+    state
+        .store
+        .save_recipe_runtimes(&profile_id, &requirements)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn recipe_project(
+    state: tauri::State<'_, AppState>,
+    folder: String,
+) -> Result<Option<Project>, String> {
+    let root = Path::new(&folder)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    for archived in [false, true] {
+        for project in state
+            .store
+            .projects_by_archive(archived)
+            .map_err(|e| e.to_string())?
+        {
+            if project.origin_kind == OriginKind::Folder
+                && Path::new(&project.local_ref).canonicalize().ok().as_ref() == Some(&root)
+            {
+                if archived {
+                    return Err("Restore this archived project before importing.".into());
+                }
+                return Ok(Some(project));
+            }
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Serialize)]
@@ -1156,6 +1330,8 @@ fn import_recipe_from_folder(
     state: tauri::State<'_, AppState>,
     recipe: Recipe,
     folder: String,
+    update_id: Option<Id>,
+    copy: Option<bool>,
 ) -> Result<ImportedRecipe, String> {
     recipe.validate()?;
     let folder = Path::new(&folder);
@@ -1178,24 +1354,51 @@ fn import_recipe_from_folder(
         Project::new(OriginKind::Folder, folder.to_string_lossy(), name)
     });
     let runtimes = recipe.runtimes.clone();
-    let profile = recipe.into_profile(project.id.clone(), project.local_ref.clone())?;
+    let mut profile = recipe.into_profile(project.id.clone(), project.local_ref.clone())?;
+    let existing = state
+        .store
+        .list_profiles(&project.id)
+        .map_err(|e| e.to_string())?;
+    let same = |p: &&RunProfile| p.name.trim().eq_ignore_ascii_case(profile.name.trim());
+    if let Some(id) = update_id {
+        let prev = existing
+            .iter()
+            .filter(same)
+            .find(|item| item.id == id)
+            .ok_or("Profile changed. Review the import again.")?;
+        profile.id = prev.id.clone();
+        profile.env = prev.env.clone();
+        profile.dir = prev.dir.clone();
+        profile.revision = prev.revision + 1;
+    } else if let Some(prev) = existing.iter().find(same) {
+        if copy.unwrap_or(false) {
+            let base = profile.name.clone();
+            let mut n = 2;
+            while existing
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&profile.name))
+            {
+                profile.name = format!("{base} ({n})");
+                n += 1;
+            }
+        } else {
+            return Ok(ImportedRecipe {
+                project,
+                profile: prev.clone(),
+            });
+        }
+    }
     if is_new {
         state
             .store
             .upsert_project(&project)
             .map_err(|error| error.to_string())?;
     }
-    if let Err(error) = state.store.upsert_profile(&profile) {
+    if let Err(error) = state.store.write_profile(&profile, Some(&runtimes)) {
         if is_new {
             let _ = state.store.delete_project(&project.id);
         }
         return Err(error.to_string());
-    }
-    if let Err(error) = save_recipe_requirements(&state.store, &profile, &runtimes) {
-        if is_new {
-            let _ = state.store.delete_project(&project.id);
-        }
-        return Err(error);
     }
     Ok(ImportedRecipe { project, profile })
 }
@@ -1356,7 +1559,8 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::tray::TrayIconBuilder;
     let show = MenuItem::with_id(app, "show", "Open Benchport", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Benchport", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let favorites = MenuItem::with_id(app, "favorites", "Favorite sessions", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &favorites, &quit])?;
     let mut tray = TrayIconBuilder::with_id("benchport")
         .menu(&menu)
         .tooltip("Benchport");
@@ -1365,6 +1569,10 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     tray.on_menu_event(|app, event| match event.id().as_ref() {
         "show" => show_main_window(app),
+        "favorites" => {
+            show_main_window(app);
+            let _ = app.emit("benchport://favorites", ());
+        }
         "quit" => request_quit(app.clone()),
         _ => (),
     })
@@ -1375,7 +1583,14 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     for id in state.supervisor.active_ids() {
-        let _ = state.supervisor.stop(&id);
+        if let Err(error) = state.supervisor.stop(&id) {
+            state.confirming_quit.store(false, Ordering::Release);
+            show_main_window(app);
+            app.dialog()
+                .message(format!("Could not confirm exit. {error}"))
+                .show(|_| {});
+            return;
+        }
     }
     for (id, run) in state.tracked.lock().iter_mut() {
         if let Some(status) = state.supervisor.state(id) {
@@ -1471,6 +1686,10 @@ pub fn run() {
                 .app_data_dir()
                 .expect("resolve app data directory");
             std::fs::create_dir_all(&data_dir).ok();
+            let Some(catalog_lock) = instance::acquire(&data_dir)? else {
+                // The catalog owner received a focus request. Never start recovery here.
+                std::process::exit(0);
+            };
             let db_path = data_dir.join("benchport.db");
             let store = Arc::new(
                 Store::open(&db_path.to_string_lossy()).expect("open benchport catalog database"),
@@ -1482,13 +1701,27 @@ pub fn run() {
                 let store = Arc::clone(&store);
                 let history = Arc::clone(&history);
                 let supervisor = Arc::downgrade(&supervisor);
+                let focus_request = data_dir.join("request-focus");
+                let handle = app.handle().clone();
                 let tracked = Arc::clone(&tracked);
                 std::thread::spawn(move || loop {
                     std::thread::sleep(Duration::from_millis(250));
                     let Some(supervisor) = supervisor.upgrade() else {
                         break;
                     };
-                    for (id, run) in tracked.lock().iter_mut() {
+                    if focus_request.exists() && std::fs::remove_file(&focus_request).is_ok() {
+                        show_main_window(&handle);
+                    }
+                    let mut entries = tracked.lock();
+                    entries.retain(|id, run| {
+                        if run.closed && run.attempt.is_none() {
+                            supervisor.forget_finished(id);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for (id, run) in entries.iter_mut() {
                         if run.attempt.is_none() {
                             continue;
                         }
@@ -1514,12 +1747,14 @@ pub fn run() {
             }
             let tray_available = tray_is_supported() && setup_tray(app.handle()).is_ok();
             app.manage(AppState {
+                _catalog_lock: catalog_lock,
+                capture_context: AtomicBool::new(false),
                 supervisor,
                 store,
                 history,
                 previews: preview::Previews::default(),
                 tracked,
-                preparing: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                preparing: Arc::new(Mutex::new(HashMap::new())),
                 confirming_quit: AtomicBool::new(false),
                 tray_available,
             });
@@ -1539,6 +1774,7 @@ pub fn run() {
             detect_commands,
             start_run,
             stop_run,
+            close_run,
             restart_run,
             send_input,
             resize_run,
@@ -1547,12 +1783,21 @@ pub fn run() {
             replay_output,
             sample_run,
             list_attempts,
+            history_options,
+            app_version,
             attempt_output,
             list_projects,
             add_project,
             scan_project_root,
             open_installed_app,
             remove_project,
+            open_local_url,
+            preview_move,
+            count_credentials,
+            cleanup_credentials,
+            list_archived,
+            set_archived,
+            cancel_preparation,
             locate_project,
             list_profiles,
             save_profile,
@@ -1574,7 +1819,11 @@ pub fn run() {
             inspect_recipe,
             plan_recipe_runtime,
             apply_recipe_runtime,
-            import_recipe,
+            recipe_project,
+            catalog_profiles,
+            all_memberships,
+            recipe_requirements,
+            save_requirements,
             import_recipe_from_folder,
             export_recipe,
             inspect_runtime,
@@ -1584,6 +1833,8 @@ pub fn run() {
             set_dependencies,
             launch_order,
             list_sessions,
+            work_sessions::session_checks,
+            work_sessions::resolve_session_root,
             work_sessions::save_work_session,
             work_sessions::open_session_item,
             work_sessions::inspect_session_file,

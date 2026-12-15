@@ -21,7 +21,11 @@ export function listProjects(): Promise<Project[]> {
 }
 
 /** Register and persist a project folder. */
-export function addProject(path: string, name: string, originKind: Project["origin_kind"] = "folder"): Promise<Project> {
+export function addProject(
+  path: string,
+  name: string,
+  originKind: Project["origin_kind"] = "folder",
+): Promise<Project> {
   return invoke("add_project", { path, name, originKind });
 }
 
@@ -182,7 +186,7 @@ export function startRun(args: {
   cols: number;
   env?: Record<string, string>;
   readiness?: Readiness;
-  context?: { project_id: string; project: string; profile: string; profile_id?: string };
+  context?: { session_name?: string; project_id: string; project: string; profile: string; profile_id?: string };
 }): Promise<string> {
   return invoke("start_run", { ...args, env: args.env ?? null, readiness: args.readiness ?? null });
 }
@@ -232,8 +236,11 @@ export function replayOutput(runId: string): Promise<[OutputEvent[], boolean] | 
   return invoke("replay_output", { runId });
 }
 
-
 export interface Attempt {
+  session_name: string | null;
+  private: boolean;
+  duration_ms: number | null;
+  source: string | null;
   id: string;
   project_id: string;
   project: string;
@@ -258,7 +265,6 @@ export function quitBenchport(): Promise<void> {
   return invoke("quit_benchport");
 }
 
-
 export interface Candidate {
   path: string;
   name: string;
@@ -269,7 +275,6 @@ export interface Candidate {
 export function scanProjectRoot(path: string): Promise<Candidate[]> {
   return invoke("scan_project_root", { path });
 }
-
 
 export type Provider = "netbird" | "zerotier" | "headscale";
 
@@ -288,16 +293,30 @@ export function changeVpn(provider: Provider, connect: boolean, target: string):
   return invoke("change_vpn", { provider, connect, target });
 }
 
-
-export interface RuntimeRequirement { id: string; version: string; install?: string | null; }
+export interface RuntimeRequirement {
+  id: string;
+  version: string;
+  install?: string | null;
+}
 export interface RecipeRuntimePlan {
   host: string;
-  actions: { id: string; requirement: string; available: string | null; reuse: boolean; managers: string[]; install: string | null }[];
+  actions: {
+    id: string;
+    requirement: string;
+    available: string | null;
+    reuse: boolean;
+    managers: string[];
+    install: string | null;
+  }[];
 }
 export const planRecipeRuntime = (dir: string, profileId: string, requirements: RuntimeRequirement[]) =>
   invoke<RecipeRuntimePlan>("plan_recipe_runtime", { dir, profileId, requirements });
-export const applyRecipeRuntime = (dir: string, profileId: string, requirements: RuntimeRequirement[], choices: Record<string, string>) =>
-  invoke<RecipeRuntimePlan>("apply_recipe_runtime", { dir, profileId, requirements, choices });
+export const applyRecipeRuntime = (
+  dir: string,
+  profileId: string,
+  requirements: RuntimeRequirement[],
+  choices: Record<string, string>,
+) => invoke<RecipeRuntimePlan>("apply_recipe_runtime", { dir, profileId, requirements, choices });
 export interface Recipe {
   runtimes?: RuntimeRequirement[];
   version: number;
@@ -313,13 +332,16 @@ export interface Recipe {
 export function inspectRecipe(path: string): Promise<Recipe> {
   return invoke("inspect_recipe", { path });
 }
-export function importRecipe(recipe: Recipe, projectId: string): Promise<RunProfile> {
-  return invoke("import_recipe", { recipe, projectId });
-}
+export const catalogSnapshot = () => invoke<RunProfile[]>("catalog_profiles");
+export const allMemberships = () => invoke<Record<string, string[]>>("all_memberships");
+export const recipeProject = (folder: string) => invoke<Project | null>("recipe_project", { folder });
+export const requirementsFor = (profileId: string) =>
+  invoke<RuntimeRequirement[]>("recipe_requirements", { profileId });
+export const saveRequirements = (profileId: string, requirements: RuntimeRequirement[]) =>
+  invoke<void>("save_requirements", { profileId, requirements });
 export function exportRecipe(projectId: string, profileId: string, path: string): Promise<void> {
   return invoke("export_recipe", { projectId, profileId, path });
 }
-
 
 export type SessionKind = "installed_app" | "file" | "folder" | "url" | "run_profile";
 export interface SessionItem {
@@ -351,25 +373,51 @@ export const setDependencies = (consumer: string, providers: string[]) =>
 export const launchOrder = (profiles: string[]) => invoke<OrderedProfile[]>("launch_order", { profiles });
 export const listSessions = () => invoke<SavedSession[]>("list_sessions");
 export const saveWorkSession = (draft: Pick<SavedSession, "name" | "category" | "items"> & { id?: string }) =>
-  invoke<SavedSession>("save_work_session", { id: draft.id ?? null, name: draft.name, category: draft.category, items: draft.items });
-export const openSessionItem = (sessionId: string, itemId: string) => invoke<void>("open_session_item", { sessionId, itemId });
-export const inspectSessionFile = (path: string) => invoke<Pick<SavedSession, "name" | "category" | "items">>("inspect_session_file", { path });
-export const exportWorkSession = (id: string, path: string, includeLinks: boolean) =>
-  invoke<void>("export_work_session", { id, path, includeLinks });
+  invoke<SavedSession>("save_work_session", {
+    id: draft.id ?? null,
+    name: draft.name,
+    category: draft.category,
+    items: draft.items,
+  });
+export const openSessionItem = (sessionId: string, itemId: string) =>
+  invoke<void>("open_session_item", { sessionId, itemId });
+export const inspectSessionFile = (path: string) =>
+  invoke<
+    Pick<SavedSession, "name" | "category" | "items"> & {
+      hints?: Record<string, { relative?: string; app?: string; profile?: string }>;
+    }
+  >("inspect_session_file", { path });
+export const exportWorkSession = (id: string, path: string, includeLinks: boolean, root?: string) =>
+  invoke<void>("export_work_session", { id, path, includeLinks, root: root ?? null });
+export const resolveRoot = (root: string, paths: Record<string, string>) =>
+  invoke<Record<string, string>>("resolve_session_root", { root, paths });
+export const checkSession = (id: string) => invoke<Record<string, string>>("session_checks", { id });
 export const deleteSession = (id: string) => invoke<void>("delete_session", { id });
-
 
 export interface RuntimeReport {
   project: { version: string; source: string } | null;
-  tools: { name: string; key: string; executable: string | null; version: string | null; required: string | null; status: string; setup_version: string | null }[];
-  technologies: { name: string; required: string; installed: string | null; locked: string | null; needs_install: boolean }[];
+  tools: {
+    name: string;
+    key: string;
+    executable: string | null;
+    version: string | null;
+    required: string | null;
+    status: string;
+    setup_version: string | null;
+  }[];
+  technologies: {
+    name: string;
+    required: string;
+    installed: string | null;
+    locked: string | null;
+    needs_install: boolean;
+  }[];
   setup_available: boolean;
   locked_npm: boolean;
 }
 
-export const inspectRuntime = (dir: string, env?: Record<string, string>) =>
-  invoke<RuntimeReport>("inspect_runtime", { dir, env: env ?? null });
-
+export const inspectRuntime = (dir: string, env?: Record<string, string>, profileId?: string) =>
+  invoke<RuntimeReport>("inspect_runtime", { dir, env: env ?? null, profileId: profileId ?? null });
 
 export interface PreviewGrant {
   id: string;
@@ -393,13 +441,29 @@ export const grantPreview = (options: {
   minutes: number;
 }) => invoke<PreviewGrant>("grant_preview", { options });
 
-export const importRecipeFromFolder = (recipe: Recipe, folder: string) =>
-  invoke<{ project: Project; profile: RunProfile }>("import_recipe_from_folder", { recipe, folder });
+export const importRecipeFromFolder = (recipe: Recipe, folder: string, updateId?: string, copy = false) =>
+  invoke<{ project: Project; profile: RunProfile }>("import_recipe_from_folder", {
+    recipe,
+    folder,
+    updateId: updateId ?? null,
+    copy,
+  });
 
-
-export const configureRuntime = (dir: string, env?: Record<string, string>) =>
-  invoke<RuntimeReport>("configure_runtime", { dir, env: env ?? null });
-
+export const configureRuntime = (dir: string, env?: Record<string, string>, profileId?: string) =>
+  invoke<RuntimeReport>("configure_runtime", { dir, env: env ?? null, profileId: profileId ?? null });
 
 export const installLockedPackages = (dir: string, env?: Record<string, string>, profileId?: string) =>
   invoke<RuntimeReport>("install_locked_packages", { dir, env: env ?? null, profileId: profileId ?? null });
+
+export const listArchived = () => invoke<Project[]>("list_archived");
+export const setArchived = (id: string, archived: boolean) => invoke<void>("set_archived", { id, archived });
+export const previewMove = (id: string, newRef: string) => invoke<string[]>("preview_move", { id, newRef });
+export const countCredentials = (profiles: string[]) => invoke<number>("count_credentials", { profiles });
+export const cleanupCredentials = () => invoke<number>("cleanup_credentials");
+export const cancelPreparation = (profileId: string) => invoke<void>("cancel_preparation", { profileId });
+
+export const closeRun = (runId: string) => invoke<void>("close_run", { runId });
+
+export const historyOptions = (privacy: boolean, retain: number, context: boolean) =>
+  invoke<void>("history_options", { private: privacy, retain, context });
+export const appVersion = () => invoke<string>("app_version");

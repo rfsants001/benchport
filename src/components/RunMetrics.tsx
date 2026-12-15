@@ -4,40 +4,72 @@ export const SAMPLE_COUNT = 36;
 const MIB = 1024 ** 2;
 const SEGMENTS = 12;
 
-function Plot({ label, unit, values, max, live }: {
+function Plot({
+  label,
+  unit,
+  values,
+  max,
+  live,
+}: {
   label: string;
   unit: string;
-  values: (number | null)[];
+  values: (number | null | undefined)[];
   max: number;
   live: boolean;
 }) {
   const current = live ? values[values.length - 1] : null;
   const value = current == null ? "—" : current.toFixed(unit === "%" ? 1 : 0) + (unit === "%" ? "%" : " " + unit);
+  const gaps = values.filter((v) => v === null).length;
   return (
     <div className={"run-plot " + label.toLowerCase()}>
       <div className="run-plot-heading">
         <span>{label}</span>
+        <small title="Scale ceiling">
+          ↑ {max} {unit}
+        </small>
         <strong>{value}</strong>
       </div>
       <div className="run-plot-grid" aria-hidden="true">
         {Array.from({ length: SAMPLE_COUNT }, (_, index) => {
           const reading = values[index - (SAMPLE_COUNT - values.length)];
-          const level = reading == null ? 0 : Math.min(SEGMENTS, Math.ceil(reading * SEGMENTS / max));
-          return <div key={index} className="run-plot-column"
-            style={{ height: (level * 100 / SEGMENTS) + "%" }} />;
+          const level = reading == null ? 0 : Math.min(SEGMENTS, Math.ceil((reading * SEGMENTS) / max));
+          return (
+            <div
+              key={index}
+              className={"run-plot-column" + (reading === null ? " gap" : reading === 0 ? " zero" : "")}
+              style={{ height: (reading === null ? 100 : (level * 100) / SEGMENTS) + "%" }}
+            />
+          );
         })}
       </div>
-      <div className="run-plot-axis" aria-hidden="true">
-        <span>0</span>
-        <span>{max}{unit === "%" ? "%" : " " + unit}</span>
+      <div className="run-plot-axis">
+        <span>−35 s</span>
+        <span>
+          Peak{" "}
+          {values.some((v) => v != null)
+            ? Math.max(...values.map((v) => v ?? 0)).toFixed(unit === "%" ? 1 : 0) + " " + unit
+            : "—"}
+          {gaps ? " / " + gaps + " gaps" : ""}
+        </span>
+        <span>{live ? "Now" : "Last"}</span>
       </div>
     </div>
   );
 }
 
-export function RunMetrics({ samples, live }: { samples: (Sample | null)[]; live: boolean }) {
-  const cpu = samples.map((sample) => sample?.cpu_percent ?? null);
-  const ram = samples.map((sample) => sample ? sample.mem_bytes / MIB : null);
+export function RunMetrics({ samples, live }: { samples: { at: number; value: Sample | null }[]; live: boolean }) {
+  const end = samples[samples.length - 1]?.at;
+  const slots: (Sample | null | undefined)[] = Array(SAMPLE_COUNT).fill(undefined);
+  if (end) {
+    const start = end - (SAMPLE_COUNT - 1) * 1000;
+    slots.fill(null, Math.max(0, Math.round((samples[0].at - start) / 1000)));
+    for (const point of samples) {
+      const index = Math.round((point.at - start) / 1000);
+      if (index >= 0) slots[index] = point.value;
+    }
+  }
+  const cpu = slots.map((x) => (x ? x.cpu_percent : x));
+  const ram = slots.map((x) => (x ? x.mem_bytes / MIB : x));
   const cpuMax = Math.max(100, Math.ceil(Math.max(0, ...cpu.map((value) => value ?? 0)) / 100) * 100);
   const ramMax = 2 ** Math.ceil(Math.log2(Math.max(64, ...ram.map((value) => value ?? 0))));
   return (

@@ -142,7 +142,19 @@ fn tool_path(root: &Path, name: &str, environment: &BTreeMap<String, String>) ->
     None
 }
 
-pub(crate) fn command_output(mut command: Command, timeout: Duration) -> Option<String> {
+pub(crate) fn command_output(command: Command, timeout: Duration) -> Option<String> {
+    bounded_output(command, timeout, 4096)
+}
+pub(crate) fn bounded_output(
+    mut command: Command,
+    timeout: Duration,
+    limit: u64,
+) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     let mut process = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -152,7 +164,7 @@ pub(crate) fn command_output(mut command: Command, timeout: Duration) -> Option<
     let read = |stream: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            stream.take(4096).read_to_end(&mut bytes).ok()?;
+            stream.take(limit).read_to_end(&mut bytes).ok()?;
             String::from_utf8(bytes).ok()
         })
     };
@@ -465,4 +477,55 @@ pub fn inspect(cwd: &str, environment: &BTreeMap<String, String>) -> Result<Runt
             None => crate::runtime_setup::manager_available(),
         },
     })
+}
+
+/// Opt-in, read-only metadata for comparing attempts. Avoid changing the selected Git branch.
+pub fn execution_context(
+    dir: &str,
+    command: &str,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let root = Path::new(dir);
+    let wsl = crate::wsl::Project::for_directory(dir);
+    let mut parts = Vec::new();
+    if let Some(repo) = root.ancestors().find(|path| path.join(".git").exists()) {
+        let args = ["log", "-1", "--no-show-signature", "--pretty=%h %D"];
+        let git = if let Some(project) = &wsl {
+            project.command("git", &args, &BTreeMap::new())
+        } else {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(repo).args(args);
+            cmd
+        };
+        if let Some(line) = command_output(git, Duration::from_secs(2))
+            .as_deref()
+            .and_then(first_line)
+        {
+            parts.push(line.chars().take(120).collect::<String>());
+        }
+    }
+    let tool = match command {
+        "npm" | "pnpm" | "yarn" | "node" => Some("node"),
+        "python" | "python3" | "java" | "cargo" | "rustc" => Some(command),
+        _ => None,
+    };
+    if let Some(tool) = tool {
+        let flag = if tool == "java" {
+            "-version"
+        } else {
+            "--version"
+        };
+        let found = if let Some(project) = &wsl {
+            wsl_tool(project, tool, env).and_then(|path| wsl_version(project, &path, flag, env))
+        } else {
+            tool_path(root, tool, env).and_then(|path| version(&path, root, &[flag], env))
+        };
+        if let Some(value) = found {
+            parts.push(format!(
+                "{tool} {}",
+                value.chars().take(80).collect::<String>()
+            ))
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }

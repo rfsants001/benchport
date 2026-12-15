@@ -136,6 +136,7 @@ pub struct ManagedProcess {
     seq_hint: Arc<AtomicU64>,
     /// OS process id captured at spawn, used as the root for metrics sampling.
     pid: Option<u32>,
+    guest_pid: Arc<AtomicU64>,
 }
 
 impl ManagedProcess {
@@ -156,7 +157,7 @@ impl ManagedProcess {
             .map_err(|e| ProcError::Pty(e.to_string()))?;
 
         let wsl = crate::wsl::Project::for_directory(&spec.cwd);
-        let answer_cursor_query = wsl.is_some();
+        let track_guest = wsl.is_some();
         let cmd = if let Some(project) = wsl {
             let mut cmd = CommandBuilder::new(project.executable());
             let legacy_shell = spec.args.is_empty()
@@ -169,7 +170,7 @@ impl ManagedProcess {
                 } else {
                     (spec.command.as_str(), spec.args.clone())
                 };
-            cmd.args(project.arguments(command, &args));
+            cmd.args(project.launch_arguments(command, &args, true));
             for (key, value) in project.environment(&spec.env) {
                 cmd.env(key, value);
             }
@@ -209,16 +210,19 @@ impl ManagedProcess {
         let owns_child = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let seq_hint = Arc::new(AtomicU64::new(0));
 
+        let guest_pid = Arc::new(AtomicU64::new(0));
         // Reader thread: pump PTY output into the buffer and the callback.
         {
             let buffer = Arc::clone(&buffer);
             let seq_hint = Arc::clone(&seq_hint);
             let writer = Arc::clone(&writer);
+            let guest_pid = Arc::clone(&guest_pid);
             thread::spawn(move || {
+                let mut greeting = Vec::new();
                 let mut chunk = [0u8; 4096];
                 // ConPTY inherits the cursor position. Answer its initial
                 // query even when no terminal is attached (e.g. preparation).
-                let mut cursor_pending = answer_cursor_query;
+                let mut cursor_pending = cfg!(windows);
                 let mut initial = Vec::new();
                 const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 
@@ -249,6 +253,20 @@ impl ManagedProcess {
                                 }
                                 if data.is_empty() {
                                     continue;
+                                }
+                            }
+                            // Informational only. A guest PID never authorizes a signal.
+                            if track_guest
+                                && guest_pid.load(Ordering::Relaxed) == 0
+                                && greeting.len() < 8192
+                            {
+                                greeting.extend_from_slice(data);
+                                if let Some(pid) = String::from_utf8_lossy(&greeting)
+                                    .split_once("[Benchport Linux PID ")
+                                    .and_then(|(_, tail)| tail.split_once(']'))
+                                    .and_then(|(pid, _)| pid.parse::<u32>().ok())
+                                {
+                                    guest_pid.store(pid as u64, Ordering::Release);
                                 }
                             }
                             let text = String::from_utf8_lossy(data).to_string();
@@ -300,11 +318,17 @@ impl ManagedProcess {
             state,
             owns_child,
             seq_hint,
+            guest_pid,
             pid,
         })
     }
 
     /// OS process id captured at spawn (root for metrics sampling).
+    pub fn linux_pid(&self) -> Option<u32> {
+        let pid = self.guest_pid.load(Ordering::Acquire) as u32;
+        (pid > 0).then_some(pid)
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -338,12 +362,37 @@ impl ManagedProcess {
     /// Stop the process we own. Verifies ownership before signalling (T04) and
     /// is safe to call again after the process already exited (idempotent).
     pub fn stop(&mut self) -> Result<(), ProcError> {
-        if !self.owns_child.swap(false, Ordering::SeqCst) {
-            return Ok(()); // already stopped / never owned: safe no-op.
+        use std::time::{Duration, Instant};
+        if !self.owns_child.load(Ordering::Acquire) {
+            return Ok(());
         }
-        *self.state.lock() = ProcState::Stopped;
         let mut child = self.child.lock();
-        let _ = child.kill();
+        if !matches!(*self.state.lock(), ProcState::Running | ProcState::Starting) {
+            self.owns_child.store(false, Ordering::Release);
+            return Ok(());
+        }
+        let io = |error: std::io::Error| ProcError::Io(error.to_string());
+        if let Some(status) = child.try_wait().map_err(io)? {
+            let code = status.exit_code() as i32;
+            *self.state.lock() = if code == 0 {
+                ProcState::Completed { code }
+            } else {
+                ProcState::Failed { code: Some(code) }
+            };
+        } else {
+            child.kill().map_err(io)?;
+            let end = Instant::now() + Duration::from_secs(3);
+            while child.try_wait().map_err(io)?.is_none() {
+                if Instant::now() >= end {
+                    return Err(ProcError::Io(
+                        "Process exit was not confirmed. Retry Stop.".into(),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            *self.state.lock() = ProcState::Stopped;
+        }
+        self.owns_child.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -434,12 +483,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn spawns_and_tracks_state() {
-        let p = ManagedProcess::spawn(shell_spec("echo x", "echo x"), 1000, |_| {}).expect("spawn");
-        assert!(matches!(
-            p.state(),
-            ProcState::Running | ProcState::Completed { .. }
-        ));
+    fn native_conpty_can_finish_without_a_terminal_attached() {
+        let mut p = ManagedProcess::spawn(shell_spec("echo x", "echo native-ready"), 1000, |_| {})
+            .expect("spawn");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while matches!(p.state(), ProcState::Starting | ProcState::Running)
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(25));
+        }
+        let status = p.state();
+        if matches!(status, ProcState::Running | ProcState::Starting) {
+            let _ = p.stop();
+        }
+        assert_eq!(status, ProcState::Completed { code: 0 });
     }
 
     #[test]

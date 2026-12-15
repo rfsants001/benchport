@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="410" viewBox="0 0 1440 410" role="img" aria-labelledby="title desc">
+<title id="title">Benchport · Desktop sessions</title>
+<desc id="desc">Pixel B mark and a Carbon workspace showing a running web server with CPU and memory graphs.</desc>
+<defs>
+  <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path stroke="#393239" d="M0 0h24v24" fill="none"/></pattern>
+  <pattern id="steps" width="8" height="6" patternUnits="userSpaceOnUse"><path stroke="#222127" stroke-width="1.6" d="M0 5h8"/></pattern>
+  <pattern id="ticks" width="11" height="9" patternUnits="userSpaceOnUse"><path stroke="#ffac72" stroke-width="3" d="M0 9l9-9"/></pattern>
+</defs>
+<rect width="1440" height="410" fill="#18171e"/>
+<rect x="770" width="670" height="410" fill="url(#grid)"/>
+<path fill="none" stroke="#52484a" stroke-width="2" d="M28 28h1384v354H28z"/>
+<path fill="none" stroke="#ffac72" stroke-width="4" d="M28 52V28h24m1336 0h24v24M28 358v24h24m1336 0h24v-24"/>
+<g fill="#ffeccc" font-family="Consolas, 'Liberation Mono', monospace">
+<text x="90" y="93" font-size="19" fill="#ffac72" letter-spacing="3">[ DESKTOP SESSIONS ]</text>
+<g transform="translate(90 135) scale(1)"><rect width="80" height="92" fill="#ffac72"/><path fill="#1a181d" d="M16 12h8v8h-8zM26 12h8v8h-8zM36 12h8v8h-8zM46 12h8v8h-8zM16 22h8v8h-8zM56 22h8v8h-8zM16 32h8v8h-8zM56 32h8v8h-8zM16 42h8v8h-8zM26 42h8v8h-8zM36 42h8v8h-8zM46 42h8v8h-8zM16 52h8v8h-8zM56 52h8v8h-8zM16 62h8v8h-8zM56 62h8v8h-8zM16 72h8v8h-8zM26 72h8v8h-8zM36 72h8v8h-8zM46 72h8v8h-8z"/></g>
+<text x="195" y="220" fill="#fff0d4" font-size="114" font-style="italic" font-family="Georgia, 'Times New Roman', serif" font-weight="bold" letter-spacing="-4">Benchport</text>
+<text x="90" y="288" font-family="Arial, sans-serif" fill="#ffeccc" font-size="31" font-weight="bold">Open your tools together.</text>
+<text x="90" y="327" font-family="Arial, sans-serif" fill="#dbcbbd" font-size="25">Apps, files, links and local services in one session.</text>
+<g transform="translate(832 69)">
+<path d="M10 10h493v272H10z" fill="#0d0d12"/>
+<path d="M0 0h493v272H0z" fill="#222127" stroke="#9d806e" stroke-width="2"/>
+<path d="M0 0h493v44H0z" fill="#ffac72"/>
+<text x="18" y="29" font-weight="bold" font-size="19" fill="#18171e">01 / WORKSPACE</text>
+<g fill="#1d1b20"><rect x="434" y="25" width="12" height="3"/><path d="M460 16l12 12m0-12-12 12" stroke="#1d1b20" stroke-width="3"/></g>
+<text x="22" y="87" font-size="25" font-weight="bold">Storefront</text>
+<text x="347" y="86" font-size="19" fill="#6becbb">[+ READY ]</text>
+<g font-size="17"><text x="22" y="127" fill="#ffac72">CPU</text><text x="263" y="127" fill="#6becbb">RAM</text></g>
+<path stroke="#49444b" fill="none" d="M22 149h208m-208 24h208m-208 24h208m33-48h208m-208 24h208m-208 24h208"/>
+<path fill="#ffac72" d="M22 203v-18h8v18zM33 203v-36h8v36zM44 203v-48h8v48zM55 203v-30h8v30zM66 203v-12h8v12zM77 203v-18h8v18zM88 203v-36h8v36zM99 203v-66h8v66zM110 203v-42h8v42zM121 203v-24h8v24zM132 203v-36h8v36zM143 203v-24h8v24zM154 203v-12h8v12zM165 203v-18h8v18zM176 203v-54h8v54zM187 203v-42h8v42zM198 203v-24h8v24zM209 203v-30h8v30zM220 203v-18h8v18z"/>
+<path fill="#6becbb" d="M263 203v-24h8v24zM274 203v-30h8v30zM285 203v-30h8v30zM296 203v-36h8v36zM307 203v-30h8v30zM318 203v-24h8v24zM329 203v-24h8v24zM340 203v-24h8v24zM351 203v-30h8v30zM362 203v-36h8v36zM373 203v-42h8v42zM384 203v-42h8v42zM395 203v-48h8v48zM406 203v-54h8v54zM417 203v-54h8v54zM428 203v-48h8v48zM439 203v-42h8v42zM450 203v-42h8v42zM461 203v-42h8v42z"/>
+<rect x="22" y="133" width="449" height="72" fill="url(#steps)"/>
+<rect y="218" width="492" height="53" fill="#15151c"/><text x="22" y="251" font-size="19"><tspan fill="#6becbb">$</tspan> npm run dev</text><rect x="180" y="235" width="10" height="19" fill="#ffac72"/>
+</g></g>
+<rect x="76" y="377" width="163" height="10" fill="url(#ticks)"/>
+</svg>

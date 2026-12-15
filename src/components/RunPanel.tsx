@@ -1,8 +1,16 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ExternalLink, RotateCw, Square } from "lucide-react";
-import { getRunState, runReadiness, sampleRun, type ReadinessStatus, type OutputEvent, type RunState, type Sample } from "../api";
-import { TerminalView } from "./TerminalView";
+import {
+  getRunState,
+  runReadiness,
+  sampleRun,
+  type ReadinessStatus,
+  type OutputEvent,
+  type RunState,
+  type Sample,
+} from "../api";
+const TerminalView = lazy(() => import("./TerminalView").then((module) => ({ default: module.TerminalView })));
 import { RunMetrics, SAMPLE_COUNT } from "./RunMetrics";
 import { localWebAddress } from "../localWebAddress";
 
@@ -22,35 +30,65 @@ interface Props {
   onStop: () => Promise<void>;
   onRestart: () => Promise<void>;
   onClose: () => void;
+  onStatus: (state: RunState["state"]) => void;
 }
 
-export function RunPanel({ runId, label, projectName, generation, commandLine, directory, visible, active, workspaceVisible, onFocus, onOutputEvent, onOutputGap, onStop, onRestart, onClose }: Props) {
-  const [status, setStatus] = useState<RunState | null>(null);
-  const [readiness, setReadiness] = useState<ReadinessStatus | null>(null);
-  const [metrics, setMetrics] = useState<{ run: string; samples: (Sample | null)[] }>();
+export function RunPanel({
+  runId,
+  label,
+  projectName,
+  generation,
+  commandLine,
+  directory,
+  visible,
+  active,
+  workspaceVisible,
+  onFocus,
+  onOutputEvent,
+  onOutputGap,
+  onStop,
+  onRestart,
+  onClose,
+  onStatus,
+}: Props) {
+  const [snapshot, setSnapshot] = useState<{ run: string; status: RunState | null }>();
+  const [probe, setProbe] = useState<{ run: string; result: ReadinessStatus | null }>();
+  const [metrics, setMetrics] = useState<{ run: string; samples: { at: number; value: Sample | null }[] }>();
   const [address, setAddress] = useState<{ run: string; url: string }>();
   const output = useRef({ run: "", tail: "" });
+  const distro = directory.replace(/\//g, "\\").match(/^\\\\(?:\?\\UNC\\)?wsl(?:\.localhost|\$)\\([^\\]+)/i)?.[1];
   const run = runId + ":" + generation;
   const samples = metrics?.run === run ? metrics.samples : [];
-  const sample = samples[samples.length - 1];
+  const sample = samples[samples.length - 1]?.value;
   const [pending, setPending] = useState<"stop" | "restart">();
   const [error, setError] = useState("");
+  const status = snapshot?.run === run ? snapshot.status : null;
+  const readiness = probe?.run === run ? probe.result : null;
   const state = status?.state;
+  useEffect(() => {
+    if (state) onStatus(state);
+  }, [state, run]);
   const live = state === "running" || state === "starting";
   const exited = state === "stopped" || state === "completed" || state === "failed";
   const details = status && "detail" in status ? status.detail : undefined;
 
-  const browserUrl = state === "running" && !pending
-    ? (address?.run === run ? address.url : readiness?.ready && readiness.method === "HTTP health"
-      ? "http://127.0.0.1:" + readiness.port
-      : null)
-    : null;
+  const browserUrl =
+    state === "running" && !pending
+      ? address?.run === run
+        ? address.url
+        : readiness?.ready && readiness.method === "HTTP health"
+          ? "http://127.0.0.1:" + readiness.port
+          : null
+      : null;
 
   useEffect(() => {
     function record(sample: Sample | null) {
       setMetrics((previous) => ({
         run,
-        samples: [...(previous?.run === run ? previous.samples.slice(1 - SAMPLE_COUNT) : []), sample],
+        samples: [
+          ...(previous?.run === run ? previous.samples.slice(1 - SAMPLE_COUNT) : []),
+          { at: Date.now(), value: sample },
+        ],
       }));
     }
     let disposed = false;
@@ -59,18 +97,18 @@ export function RunPanel({ runId, label, projectName, generation, commandLine, d
       try {
         const current = await getRunState(runId);
         if (disposed) return;
-        setStatus(current);
+        setSnapshot({ run, status: current });
         if (current?.state === "running" && visible && workspaceVisible) {
           const next = await sampleRun(runId).catch(() => null);
           if (!disposed) record(next?.available ? next : null);
         }
         const check = visible && workspaceVisible ? await runReadiness(runId).catch(() => null) : null;
-        if (!disposed) setReadiness(check);
+        if (!disposed) setProbe({ run, result: check });
       } catch {
         if (!disposed) {
           if (visible && workspaceVisible) record(null);
-          setReadiness(null);
-          setStatus(null);
+          setProbe(undefined);
+          setSnapshot(undefined);
         }
       } finally {
         if (!disposed) timer = setTimeout(update, visible && workspaceVisible ? 1000 : 3000);
@@ -95,7 +133,7 @@ export function RunPanel({ runId, label, projectName, generation, commandLine, d
     for (const line of lines) {
       const url = localWebAddress(line);
       if (url) {
-        setAddress((previous) => previous?.run === run && previous.url === url ? previous : { run, url });
+        setAddress((previous) => (previous?.run === run && previous.url === url ? previous : { run, url }));
         break;
       }
     }
@@ -106,7 +144,7 @@ export function RunPanel({ runId, label, projectName, generation, commandLine, d
     setError("");
     try {
       await (action === "stop" ? onStop : onRestart)();
-      setStatus(await getRunState(runId));
+      // Clearing pending schedules a fresh poll, also after a generation change.
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -115,17 +153,33 @@ export function RunPanel({ runId, label, projectName, generation, commandLine, d
   }
 
   return (
-    <article className={"run-panel" + (active ? " active" : "")} hidden={!visible} onFocus={onFocus} aria-label={projectName + " execution"}>
+    <article
+      className={"run-panel" + (active ? " active" : "")}
+      hidden={!visible}
+      onFocus={onFocus}
+      aria-label={projectName + " execution"}
+    >
       <header>
         <div className="row wrap">
           <h2>{projectName}</h2>
           <span className={"state-badge " + (state ?? "")} role="status">
-            {pending === "stop" ? "Stopping" : pending === "restart" ? "Restarting" : state === "running" && readiness ? (readiness.ready ? "Ready" : "Waiting for readiness") : state ?? "Status unavailable"}
+            {pending === "stop"
+              ? "Stopping"
+              : pending === "restart"
+                ? "Restarting"
+                : state === "running" && readiness
+                  ? readiness.ready
+                    ? "Ready"
+                    : "Waiting for readiness"
+                  : (state ?? "Status unavailable")}
             {details?.code != null && " · exit " + details.code}
           </span>
         </div>
         <div className="row wrap mono run-metadata">
-          <span>PID {live ? sample?.pid ?? "—" : "—"}</span>
+          <span>
+            {distro ? "WSL · " + distro + " / Linux" : "Local"} PID {live ? (sample?.pid ?? "N/A") : "—"}
+          </span>
+          {distro && <span>{live && !sample ? "Guest metrics unavailable" : "Guest tree · lifetime average CPU"}</span>}
           {readiness && <span title={readiness.method}>Port {readiness.port}</span>}
         </div>
         <RunMetrics samples={samples} live={live} />
@@ -133,21 +187,67 @@ export function RunPanel({ runId, label, projectName, generation, commandLine, d
       <details className="run-details">
         <summary>Details</summary>
         <dl>
-          <dt>Profile</dt><dd>{label}</dd>
-          <dt>Command</dt><dd className="mono path">{commandLine}</dd>
-          <dt>Directory</dt><dd className="mono path">{directory}</dd>
+          <dt>Profile</dt>
+          <dd>{label}</dd>
+          <dt>Command</dt>
+          <dd className="mono path">{commandLine}</dd>
+          <dt>Directory</dt>
+          <dd className="mono path">{directory}</dd>
         </dl>
       </details>
-      {error && <p className="notice" role="alert">{error}</p>}
-      <TerminalView key={generation} runId={runId} label={projectName + " " + label} interactive={live && !pending} onOutputEvent={captureOutput} onOutputGap={() => { output.current.tail = ""; onOutputGap(); }} />
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
+      <Suspense
+        fallback={
+          <div className="terminal-chassis" role="status">
+            Loading terminal…
+          </div>
+        }
+      >
+        <TerminalView
+          key={generation}
+          runId={runId}
+          label={projectName + " " + label}
+          interactive={live && !pending}
+          onOutputEvent={captureOutput}
+          onOutputGap={() => {
+            output.current.tail = "";
+            onOutputGap();
+          }}
+        />
+      </Suspense>
       <footer className="row wrap">
-        {browserUrl && <button className="primary" title={browserUrl} onClick={() => {
-          setError("");
-          void openUrl(browserUrl).catch((cause) => setError(String(cause)));
-        }}><ExternalLink size={15} /> Open in browser</button>}
-        <button disabled={!!pending} onClick={() => void act("restart")} aria-label={"Restart " + projectName}><RotateCw size={15} /> Restart</button>
-        <button className="danger" disabled={!!pending || !live} onClick={() => void act("stop")} aria-label={"Stop " + projectName}><Square size={15} /> Stop</button>
-        {exited && <button disabled={!!pending} onClick={onClose}>Close panel</button>}
+        {browserUrl && (
+          <button
+            className="primary"
+            title={browserUrl}
+            onClick={() => {
+              setError("");
+              void invoke("open_local_url", { url: browserUrl }).catch((cause) => setError(String(cause)));
+            }}
+          >
+            <ExternalLink size={15} /> Open in browser
+          </button>
+        )}
+        <button disabled={!!pending} onClick={() => void act("restart")} aria-label={"Restart " + projectName}>
+          <RotateCw size={15} /> Restart
+        </button>
+        <button
+          className="danger"
+          disabled={!!pending || !live}
+          onClick={() => void act("stop")}
+          aria-label={"Stop " + projectName}
+        >
+          <Square size={15} /> Stop
+        </button>
+        {exited && (
+          <button disabled={!!pending} onClick={onClose}>
+            Close panel
+          </button>
+        )}
       </footer>
     </article>
   );

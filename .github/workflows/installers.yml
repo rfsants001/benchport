@@ -40,6 +40,6 @@ jobs:
       - run: pnpm tauri build --bundles ${{ matrix.bundles }} -- --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: benchport-${{ matrix.os }}
+          name: benchport-${{ matrix.os }}-${{ github.sha }}
           path: target/release/bundle/
           if-no-files-found: error

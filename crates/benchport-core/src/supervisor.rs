@@ -42,10 +42,18 @@ impl Supervisor {
     /// if the run id is unknown; an existing run with no observable process
     /// yields a sample marked unavailable.
     pub fn sample(&self, run_id: &Id) -> Option<Sample> {
-        let pid = {
+        let (pid, guest, linux) = {
             let entries = self.entries.lock();
-            entries.get(run_id).and_then(|e| e.process.pid())
+            let entry = entries.get(run_id)?;
+            (
+                entry.process.pid(),
+                crate::wsl::Project::for_directory(&entry.spec.cwd),
+                entry.process.linux_pid(),
+            )
         };
+        if let Some(project) = guest {
+            return crate::metrics::linux_tree(&project, linux?);
+        }
         pid.map(|pid| self.sampler.lock().sample_tree(pid))
     }
 
@@ -196,6 +204,76 @@ mod tests {
 
     fn long_running() -> SpawnSpec {
         shell_spec("sleep 30", "ping -n 31 127.0.0.1 >NUL")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "Measures process-wide descriptors. Run alone with --test-threads=1."]
+    fn release_100_panels() {
+        use crate::history::{Attempt, History};
+        use crate::persistence::Store;
+        use std::{fs, time::Instant};
+        let db = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(Id::new().to_string());
+        let history = History::open(dir.clone(), &db).unwrap();
+        let sup = Supervisor::new(Arc::new(|_, _| {}), 100);
+        let active = sup.start(long_running()).unwrap();
+        let descriptors = || fs::read_dir("/proc/self/fd").unwrap().count();
+        let before = descriptors();
+        for _ in 0..100 {
+            let attempt = Attempt::new(
+                "p".into(),
+                "Panel".into(),
+                "Smoke".into(),
+                "echo",
+                "/tmp",
+                &[],
+            );
+            history.start(&db, &attempt).unwrap();
+            let id = sup.start(echo("done")).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while matches!(
+                sup.state(&id),
+                Some(ProcState::Running | ProcState::Starting)
+            ) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let status = sup.state(&id).unwrap();
+            assert_eq!(status, ProcState::Completed { code: 0 });
+            let (events, gap) = sup.replay_from(&id, 0).unwrap();
+            history
+                .finish(
+                    &db,
+                    &attempt.id,
+                    &status,
+                    events.into_iter().map(|ev| ev.text).collect(),
+                    gap,
+                    &[],
+                )
+                .unwrap();
+            sup.forget_finished(&id);
+            assert_eq!(sup.len(), 1);
+        }
+        assert_eq!(sup.state(&active), Some(ProcState::Running));
+        let items = history.list(&db).unwrap();
+        assert_eq!(items.len(), 100);
+        assert!(history.output(&db, items[0].id.as_str()).unwrap().is_some());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while descriptors() > before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!(
+            "FDs {before} → {} · {} history entries",
+            descriptors(),
+            items.len()
+        );
+        assert!(descriptors() <= before);
+        sup.stop(&active).unwrap();
+        sup.forget_finished(&active);
+        assert!(sup.is_empty());
+        drop(history);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // Output-tagging is asserted on Unix. On Windows (ConPTY) output-text

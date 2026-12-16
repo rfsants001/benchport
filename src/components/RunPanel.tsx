@@ -65,6 +65,7 @@ export function RunPanel({
   const status = snapshot?.run === run ? snapshot.status : null;
   const readiness = probe?.run === run ? probe.result : null;
   const state = status?.state;
+  const waiting = !!pending || state === "starting" || (state === "running" && readiness?.ready === false);
   useEffect(() => {
     if (state) onStatus(state);
   }, [state, run]);
@@ -162,7 +163,12 @@ export function RunPanel({
       <header>
         <div className="row wrap">
           <h2>{projectName}</h2>
-          <span className={"state-badge " + (state ?? "")} role="status">
+          <span
+            key={pending ?? `${state}-${readiness?.ready}`}
+            className={"state-badge " + (state ?? "")}
+            role="status"
+            data-working={waiting || undefined}
+          >
             {pending === "stop"
               ? "Stopping"
               : pending === "restart"
@@ -202,7 +208,7 @@ export function RunPanel({
       )}
       <Suspense
         fallback={
-          <div className="terminal-chassis" role="status">
+          <div className="terminal-chassis" role="status" data-working>
             Loading terminal…
           </div>
         }

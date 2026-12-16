@@ -1,3 +1,4 @@
+import { useListMotion } from "../motion";
 import { readIds } from "../preferences";
 import { useDecision } from "./Decision";
 import { resolveRoot } from "../api";
@@ -78,6 +79,7 @@ export function WorkSessionEditor({
 }) {
   const [draft, setDraft] = useState<Pick<SavedSession, "name" | "category" | "items"> & { id?: string }>();
   const editing = !!draft;
+  const sessionMotion = useListMotion<HTMLElement>(".session-card, .session-item-fields");
   const create = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
   useEffect(() => {
@@ -108,6 +110,7 @@ export function WorkSessionEditor({
     );
   }
   function move(index: number, offset: number) {
+    sessionMotion.measure();
     setDraft((current) => {
       if (!current) return current;
       const items = [...current.items];
@@ -124,7 +127,7 @@ export function WorkSessionEditor({
     return item.value || "Choose local resource";
   }
   return (
-    <section className="project-details">
+    <section ref={sessionMotion.container} className="project-details">
       {dialog}
       {!draft && (
         <>
@@ -247,6 +250,7 @@ export function WorkSessionEditor({
                       ? favorites.filter((id) => id !== session.id)
                       : [...favorites, session.id];
                     localStorage.setItem("benchport.favorites", JSON.stringify(next));
+                    sessionMotion.measure();
                     setFavorites(next);
                   }}
                 >
@@ -365,7 +369,7 @@ export function WorkSessionEditor({
                           </button>
                         </div>
                         {result && (
-                          <small role="status" className={"item-" + result.status}>
+                          <small role="status" key={result.status} className={"item-" + result.status}>
                             {
                               {
                                 dispatched: "[→] Request sent",
@@ -392,6 +396,7 @@ export function WorkSessionEditor({
       {draft && (
         <form
           className="session-editor"
+          aria-busy={saving}
           onSubmit={(event) => {
             event.preventDefault();
             setSaving(true);
@@ -646,7 +651,8 @@ export function WorkSessionEditor({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    sessionMotion.measure();
                     setDraft({
                       ...draft,
                       items: draft.items
@@ -654,8 +660,8 @@ export function WorkSessionEditor({
                         .map((candidate) =>
                           candidate.waits_for === item.id ? { ...candidate, waits_for: null } : candidate,
                         ),
-                    })
-                  }
+                    });
+                  }}
                 >
                   Remove item
                 </button>

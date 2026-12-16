@@ -78,7 +78,10 @@ export function Palette({
     <dialog
       className="import-dialog palette"
       ref={(node) => {
-        if (node && !node.open) node.showModal();
+        if (node && !node.open) {
+          node.showModal();
+          node.querySelector("input")?.focus();
+        }
       }}
       onCancel={close}
       aria-label="Quick switch"
@@ -88,7 +91,6 @@ export function Palette({
         <button onClick={close}>Esc</button>
       </div>
       <input
-        autoFocus
         type="search"
         placeholder="Find a session, project or screen…"
         value={query}

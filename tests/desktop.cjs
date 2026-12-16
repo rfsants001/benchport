@@ -277,7 +277,8 @@ const assert = require("node:assert/strict");
       await go("Preferences");
       await page.getByLabel("Mask path fields and private previews").uncheck();
       await page.keyboard.press("Control+k");
-      await page.getByRole("dialog").getByPlaceholder("Find a session, project or screen…").fill("History");
+      await page.locator("dialog.palette input:focus").waitFor();
+      await page.keyboard.type("History");
       await page.keyboard.press("Enter");
       await page.getByRole("heading", { name: "History" }).waitFor();
       console.log("Cancel, draft, remove, shared runs, stale grants and quick switch passed");
@@ -312,6 +313,71 @@ const assert = require("node:assert/strict");
       assert.deepEqual(overflow, []);
       assert.deepEqual(errors, []);
       console.log("7 screens × 4 sizes × 2 themes passed");
+
+      // Observe real CSS and layout effects, independent of machine or frame rate.
+      const motionOff = () =>
+        page.evaluate(
+          () =>
+            document.documentElement.dataset.reduceMotion === "true" &&
+            document
+              .getAnimations()
+              .every((effect) => effect.id !== "benchport-layout" && !effect.animationName?.startsWith("bp-")) &&
+            getComputedStyle(document.querySelector(".page:not([hidden]) .page-head")).animationName === "none",
+        );
+      assert.equal(await motionOff(), true);
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.evaluate(() => {
+        window.motionEvents = [];
+        document.addEventListener("animationstart", (e) => window.motionEvents.push(e.animationName));
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (frames, options) {
+          if (options?.id === "benchport-layout")
+            window.motionEvents.push(this.classList.contains("route-marker") ? "nav" : "move");
+          return animate.call(this, frames, options);
+        };
+      });
+      const seen = (name) => page.waitForFunction((n) => window.motionEvents.includes(n), name);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.waitForFunction(() => document.documentElement.dataset.reduceMotion === "false");
+      await go("Sessions");
+      await seen("bp-heading");
+      await seen("bp-scan");
+      await seen("nav");
+      await click("Create session");
+      await page.getByLabel("Session category").fill("video");
+      await click("+ media");
+      await click("+ review");
+      await page.locator(".session-editor").scrollIntoViewIfNeeded();
+      await btn("Move up").last().click();
+      await seen("move");
+      assert.equal(await page.getByLabel("Item name").first().inputValue(), "review");
+      await click("Cancel");
+      await seen("bp-dialog");
+      await click("Discard");
+      await go("Library");
+      await click("Grid");
+      assert.equal(await page.locator(".project-grid li").count(), 2);
+      await go("Workspace");
+      await click("Split");
+      await seen("bp-split");
+      await seen("bp-scope");
+      const terminals = await page.locator(".terminal-host .xterm").elementHandles();
+      assert.equal(terminals.length, 2);
+      await click("Session output");
+      await click("Tabs");
+      await go("Preferences");
+      await page.getByLabel("Reduce motion").check();
+      await go("Workspace");
+      assert.equal(await motionOff(), true);
+      for (const term of terminals) assert.ok(await term.evaluate((element) => element.isConnected));
+      await go("Preferences");
+      await page.getByLabel("Reduce motion").uncheck();
+      await go("Library");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.waitForFunction(() => document.documentElement.dataset.reduceMotion === "true");
+      assert.equal(await motionOff(), true);
+      assert.deepEqual(errors, []);
+      console.log("Motion, reorder, terminal continuity and both reduced-motion overrides passed");
     } catch (e) {
       console.log((await page.locator("body").innerText()).slice(-600));
       throw e;

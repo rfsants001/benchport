@@ -93,7 +93,7 @@ export function ImportProjects({
   return (
     <section className="import-projects" aria-label="Folder import">
       <div className="row wrap">
-        <button ref={trigger} disabled={busy} onClick={() => void browse()}>
+        <button ref={trigger} aria-busy={busy} disabled={busy} onClick={() => void browse()}>
           Scan folder
         </button>
         {suggestions.length > 0 && (
@@ -183,6 +183,7 @@ export function ImportProjects({
           </button>
           <button
             className="primary"
+            aria-busy={busy}
             disabled={busy || !checked.some((path) => !known.has(path))}
             onClick={() => void submit()}
           >

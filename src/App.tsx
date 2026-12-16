@@ -16,7 +16,8 @@ import {
   listDependencies,
 } from "./api";
 import type { ItemResult } from "./components/WorkSessionEditor";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useListMotion, useMotionPreference, useRouteMarker } from "./motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Icon, pages, routes, Palette, type Page } from "./components/Navigation";
@@ -133,6 +134,8 @@ export function App() {
   const [page, setPage] = useState<Page>(home);
   const [palette, setPalette] = useState<"all" | "favorites">();
   const [suggestions, setSuggestions] = useState(0);
+  const navigation = useRouteMarker(page);
+  const libraryMotion = useListMotion<HTMLUListElement>(":scope > li");
   const [menu, setMenu] = useState(false);
   const [filter, setFilter] = useState("all");
   const [compact, setCompact] = useState(() => localStorage.getItem("benchport.compact") === "true");
@@ -182,6 +185,7 @@ export function App() {
   }, []);
   const [intro, setIntro] = useState(() => localStorage.getItem("benchport.intro") !== "seen");
   const [reduceMotion, setReduceMotion] = useState(() => localStorage.getItem("benchport.reduceMotion") === "true");
+  const motionDisabled = useMotionPreference(reduceMotion);
   const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
   const resolvedTheme = theme === "system" ? (systemDark ? "carbon" : "paper") : theme;
   const [wide, setWide] = useState(() => matchMedia("(min-width: 1050px)").matches);
@@ -219,14 +223,13 @@ export function App() {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [membership, setMembership] = useState<Record<string, string[]>>({});
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
-    document.documentElement.dataset.reduceMotion = String(reduceMotion);
     localStorage.setItem("benchport.theme", theme);
     localStorage.setItem("benchport.reduceMotion", String(reduceMotion));
   }, [theme, resolvedTheme, reduceMotion]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const color = readableAccent(accent, customAccent, resolvedTheme);
     if (color) document.documentElement.style.setProperty("--accent", color);
     else document.documentElement.style.removeProperty("--accent");
@@ -981,7 +984,7 @@ export function App() {
           <button className="quick" onClick={() => setPalette("all")}>
             Quick switch <kbd>Ctrl K</kbd>
           </button>
-          <nav aria-label="Benchport" className="nav">
+          <nav ref={navigation} aria-label="Benchport" className="nav">
             {routes.map((route) => (
               <button
                 key={route}
@@ -993,6 +996,7 @@ export function App() {
               >
                 <Icon page={route} />
                 {pages[route][0]}
+                {page === route && <span className="route-marker" aria-hidden="true" />}
               </button>
             ))}
           </nav>
@@ -1051,7 +1055,9 @@ export function App() {
             <button className="menu-toggle" aria-expanded={menu} onClick={() => setMenu(!menu)}>
               {menu ? "× Close" : "☰ Menu"}
             </button>
-            <span>Benchport &nbsp;/&nbsp; {pages[page][0]}</span>
+            <span className="route-label" key={page}>
+              Benchport &nbsp;/&nbsp; {pages[page][0]}
+            </span>
             <span className="host-label">
               {privateMode ? "[ OUTPUT OFF ]" : presentation ? "[ PRESENTING ]" : "[ LOCAL ]"}
             </span>
@@ -1060,7 +1066,7 @@ export function App() {
             </button>
           </div>
           {starting && (
-            <div className="notice" role="status">
+            <div className="notice" role="status" data-working>
               {preparingName || "Opening"}…
               <button
                 onClick={() => {
@@ -1178,10 +1184,22 @@ export function App() {
                     <option value="portable">Executables</option>
                   </select>
                 </label>
-                <button aria-pressed={layout === "list"} onClick={() => setLayout("list")}>
+                <button
+                  aria-pressed={layout === "list"}
+                  onClick={() => {
+                    if (layout !== "list") libraryMotion.measure();
+                    setLayout("list");
+                  }}
+                >
                   List
                 </button>
-                <button aria-pressed={layout === "grid"} onClick={() => setLayout("grid")}>
+                <button
+                  aria-pressed={layout === "grid"}
+                  onClick={() => {
+                    if (layout !== "grid") libraryMotion.measure();
+                    setLayout("grid");
+                  }}
+                >
                   Grid
                 </button>
                 <details>
@@ -1211,6 +1229,7 @@ export function App() {
                       <button
                         onClick={() => {
                           setQuery(view.query);
+                          libraryMotion.measure();
                           setLayout(view.layout);
                           setGroupFilter(groups.some((group) => group.id === view.group) ? view.group : null);
                         }}
@@ -1229,7 +1248,7 @@ export function App() {
               </div>
             )}
             <div className={"library-body" + (selected ? " has-detail" : "")}>
-              <ul className={"list" + (layout === "grid" ? " project-grid" : "")}>
+              <ul ref={libraryMotion.container} className={"list" + (layout === "grid" ? " project-grid" : "")}>
                 {visibleProjects.map((project) => (
                   <li className={selected?.id === project.id ? "selected" : ""} key={project.id}>
                     <div className="group-row">
@@ -1264,7 +1283,7 @@ export function App() {
                 ))}
               </ul>
               {selected && (
-                <section className="project-details" aria-label={selected.name}>
+                <section className="project-details" aria-label={selected.name} key={selected.id}>
                   <div className="page-head">
                     <h2>{selected.name}</h2>
                     <button onClick={() => perform(() => moveProject(selected))}>
@@ -1747,7 +1766,7 @@ export function App() {
           </section>
         </main>
       </div>
-      {intro && <Opening theme={resolvedTheme} reduceMotion={reduceMotion} onClose={dismissIntro} />}
+      {intro && <Opening theme={resolvedTheme} reduceMotion={motionDisabled} onClose={dismissIntro} />}
     </>
   );
 }

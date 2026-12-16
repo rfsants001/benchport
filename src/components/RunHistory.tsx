@@ -120,7 +120,7 @@ export function RunHistory({ visible }: { visible: boolean }) {
           ))}
         </ul>
         {attempt ? (
-          <article className="project-details history-detail" aria-label="Attempt details">
+          <article key={attempt.id} className="project-details history-detail" aria-label="Attempt details">
             <h2>
               {attempt.project} · {attempt.profile}
             </h2>

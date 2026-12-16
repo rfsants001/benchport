@@ -33,11 +33,13 @@ function Plot({
         {Array.from({ length: SAMPLE_COUNT }, (_, index) => {
           const reading = values[index - (SAMPLE_COUNT - values.length)];
           const level = reading == null ? 0 : Math.min(SEGMENTS, Math.ceil((reading * SEGMENTS) / max));
+          // Reveal a fixed grid instead of stretching each pixel or changing layout on every sample.
+          const fill = reading === null ? "100%" : reading === 0 ? "2px" : (level * 100) / SEGMENTS + "%";
           return (
             <div
               key={index}
               className={"run-plot-column" + (reading === null ? " gap" : reading === 0 ? " zero" : "")}
-              style={{ height: (reading === null ? 100 : (level * 100) / SEGMENTS) + "%" }}
+              style={{ clipPath: `inset(calc(100% - ${fill}) 0 0)` }}
             />
           );
         })}

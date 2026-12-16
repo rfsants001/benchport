@@ -119,10 +119,6 @@ button:hover {
   border-color: var(--accent);
 }
 
-button:active {
-  transform: translateY(1px);
-}
-
 button.primary {
   background: var(--accent);
   color: var(--surface);
@@ -305,7 +301,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 .run-plot-column {
   background: repeating-linear-gradient(to top, transparent 0 1px, var(--trace) 1px 5px);
-  transition: height 160ms ease-out;
+  height: 100%;
 }
 .run-plot-column:last-child { filter: brightness(1.18); }
 .run-plot-axis { padding-top: 4px; color: var(--text-2); font-size: 10px; }
@@ -330,13 +326,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .opening-stage button:hover { border-color: var(--accent); }
 .opening-enter { left: 4%; top: 72%; width: 17%; height: 7.7%; }
 .opening-skip { right: 7%; top: 90.5%; width: 16%; height: 6.5%; }
-button { transition: background-color 100ms, border-color 100ms; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; }
-}
-[data-reduce-motion="true"] *, [data-reduce-motion="true"] *::before, [data-reduce-motion="true"] *::after { transition: none !important; }
-
-
 .combined-output { display: flex; flex-direction: column; flex: 1; min-height: 260px; border: 1px solid var(--divider); background: var(--term-bg); color: var(--term-text); }
 .combined-viewport { flex: 1; min-height: 0; overflow: auto; padding: 8px 0; }
 .combined-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

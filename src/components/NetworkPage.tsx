@@ -206,7 +206,7 @@ export function NetworkPage({
                 </div>
               </details>
             )}
-            <button disabled={!!revoking} onClick={() => void revoke(grant.id)}>
+            <button aria-busy={revoking === grant.id} disabled={!!revoking} onClick={() => void revoke(grant.id)}>
               {revoking === grant.id ? "Revoking…" : "Revoke access"}
             </button>
           </article>
@@ -239,7 +239,11 @@ export function NetworkPage({
           Refresh
         </button>
       </div>
-      <p role="status">{pending ? "Waiting for VPN client…" : (snapshot?.availability ?? "Checking client…")}</p>
+      <p role="status" data-working={pending || (!snapshot && !error) || undefined}>
+        {pending
+          ? "Waiting for VPN client…"
+          : (snapshot?.availability ?? (error ? "Client status unknown" : "Checking client…"))}
+      </p>
       {error && (
         <p className="notice" role="alert">
           {error}
@@ -385,6 +389,7 @@ export function NetworkPage({
             </div>
             <button
               className="primary"
+              aria-busy={sharing}
               disabled={sharing || !network || !host || !peer || !front || duration < 1 || duration > 120}
               onClick={() => void share()}
             >

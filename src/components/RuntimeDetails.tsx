@@ -29,7 +29,7 @@ export function RuntimeDetails({
   return (
     <details className="profile-editor">
       <summary>Versions and tools</summary>
-      <button disabled={loading} onClick={() => void inspect()}>
+      <button aria-busy={loading} disabled={loading} onClick={() => void inspect()}>
         {loading ? "Inspecting…" : "Inspect versions"}
       </button>
       {error && <p role="alert">{error}</p>}

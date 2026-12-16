@@ -89,10 +89,6 @@ textarea,
   max-width: 100%;
   min-width: 0;
   border-radius: 2px;
-  transition:
-    border-color 120ms,
-    background-color 120ms,
-    transform 90ms steps(2);
 }
 button,
 select,
@@ -106,7 +102,6 @@ button {
   font-weight: 540;
 }
 button:active:not(:disabled) {
-  transform: translate(1px, 2px);
   box-shadow: none;
 }
 button:hover:not(:disabled),
@@ -226,8 +221,7 @@ label:not(.row) > :is(input, select) {
   border-left-width: 2px;
   font-weight: 660;
 }
-.nav button[aria-current="page"]::after {
-  content: "";
+.route-marker {
   width: 5px;
   height: 5px;
   background: var(--accent);
@@ -539,15 +533,10 @@ label:not(.row) > :is(input, select) {
   color: var(--text-2);
   letter-spacing: 0;
 }
-.run-plot-column {
-  transform-origin: bottom;
-  animation: trace 0.32s steps(6);
-}
 .run-plot-column.gap {
   background: repeating-linear-gradient(135deg, var(--divider) 0 2px, transparent 2px 5px);
 }
 .run-plot-column.zero {
-  min-height: 2px;
   background: var(--trace);
 }
 .run-metadata {
@@ -569,9 +558,6 @@ label:not(.row) > :is(input, select) {
   padding: 22px;
   border: 1px solid var(--accent);
   box-shadow: 5px 5px 0 var(--bg);
-}
-.import-dialog[open] {
-  animation: reveal 0.14s ease-out;
 }
 .palette input {
   width: 100%;
@@ -612,17 +598,6 @@ label:not(.row) > :is(input, select) {
 .opening-stage .opening-enter {
   background: var(--accent);
   color: var(--surface);
-}
-@keyframes trace {
-  from {
-    transform: scaleY(0.05);
-  }
-}
-@keyframes reveal {
-  from {
-    opacity: 0.4;
-    transform: translateY(4px);
-  }
 }
 @media (max-width: 1050px) {
   .session-card > .row {
@@ -703,20 +678,6 @@ label:not(.row) > :is(input, select) {
   .run-grid {
     min-height: 540px;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}
-[data-reduce-motion="true"] *,
-[data-reduce-motion="true"] *::before,
-[data-reduce-motion="true"] *::after {
-  animation: none !important;
-  transition: none !important;
 }
 @media (forced-colors: active) {
   button:focus-visible {

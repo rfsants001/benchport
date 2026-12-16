@@ -311,7 +311,7 @@ export function RecipesPage({
         </p>
       )}
       {(recipe || editing) && (
-        <div className="project-details">
+        <div className="project-details" key={editing?.id ?? recipe?.name} aria-busy={busy}>
           {editing && (
             <>
               <h2>{editing.name} · Runtime requirements</h2>

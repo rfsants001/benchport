@@ -1,0 +1,442 @@
+/* Shared timing for the desktop UI. Keep output streams and input carets out of page choreography. */
+:root {
+  --tap: 90ms;
+  --shift: 160ms;
+  --arrive: 230ms;
+  --settle: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --panel-in: bp-panel var(--arrive) var(--settle) backwards;
+  --reveal: bp-reveal var(--shift) var(--settle) backwards;
+}
+
+/* Pixel boot, navigation and screen changes. */
+.opening-stage {
+  animation: bp-reveal 260ms ease-out;
+}
+.opening-stage button {
+  animation: var(--panel-in);
+  animation-delay: 90ms;
+}
+.brand .mark .lit {
+  animation: bp-pixel 245ms steps(4) backwards;
+}
+.brand .mark .lit:nth-child(5n + 2) {
+  animation-delay: 45ms;
+}
+.brand .mark .lit:nth-child(5n + 3) {
+  animation-delay: 90ms;
+}
+.brand .mark .lit:nth-child(5n + 4) {
+  animation-delay: 135ms;
+}
+.brand .mark .lit:nth-child(5n) {
+  animation-delay: 180ms;
+}
+@media (hover: hover) {
+  .brand:hover .mark .lit {
+    animation-name: bp-spark;
+  }
+}
+.sidebar nav {
+  position: relative;
+}
+.nav .pixel-icon {
+  transition:
+    color var(--shift),
+    translate var(--shift) steps(3);
+}
+.nav [aria-current] .pixel-icon {
+  animation: bp-spark 210ms steps(4);
+}
+.route-marker {
+  flex: none;
+}
+.route-label {
+  position: relative;
+  animation: var(--reveal);
+}
+.route-label::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: auto 0 -6px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 8px);
+  transform-origin: left;
+  opacity: 0;
+  animation: bp-scan 440ms steps(16);
+}
+.page > .page-head {
+  animation: bp-heading var(--arrive) var(--settle);
+}
+.page-head h1::after {
+  animation: bp-cursor 580ms steps(1);
+}
+.page > :is(.project-details, .appearance-options, .history-layout, .library-controls, .recipe-list),
+.session-editor,
+.empty,
+.empty-routine,
+.memberships,
+.profile-fields,
+.session-suggestions,
+.grants > article,
+.sidebar > div.nav:not(.quit) {
+  animation: var(--panel-in);
+}
+.page > :is(.project-details, .appearance-options):nth-of-type(2) {
+  animation-delay: 35ms;
+}
+.page > :is(.project-details, .appearance-options):nth-of-type(3) {
+  animation-delay: 65ms;
+}
+.page > .appearance-options:nth-of-type(4) {
+  animation-delay: 90ms;
+}
+
+/* Bounded stagger, including newly inserted editor fields. Long catalogs stay cheap. */
+:is(.list, .session-card:nth-of-type(-n + 4) ol) > li:nth-child(-n + 6),
+.session-card:nth-of-type(-n + 5),
+.palette-entry:nth-of-type(-n + 6),
+.session-item-fields,
+.step-editor,
+.session-section-head,
+.session-search {
+  animation: var(--reveal);
+}
+:is(.list, .session-card:nth-of-type(-n + 4) ol) > li:nth-child(2),
+.session-card:nth-of-type(2),
+.palette-entry:nth-of-type(2) {
+  animation-delay: 24ms;
+}
+:is(.list, .session-card:nth-of-type(-n + 4) ol) > li:nth-child(3),
+.session-card:nth-of-type(3),
+.palette-entry:nth-of-type(3) {
+  animation-delay: 48ms;
+}
+:is(.list, .session-card:nth-of-type(-n + 4) ol) > li:nth-child(n + 4):nth-child(-n + 6),
+.session-card:nth-of-type(4),
+.palette-entry:nth-of-type(4) {
+  animation-delay: 72ms;
+}
+.history-detail,
+.library-body > .project-details,
+.session-form-actions,
+.history-output,
+.session-editor > .session-form-grid:not(fieldset) {
+  animation: var(--panel-in);
+}
+.notice,
+p[role="status"],
+p[role="alert"],
+span[role="status"]:not(.state-badge),
+.session-card small[role="status"] {
+  animation: var(--reveal);
+}
+
+/* Native disclosures. Restrict size interpolation to panels that won't resize a PTY.
+   A private URL or QR disappears immediately when it is concealed. */
+summary {
+  transition: color var(--tap);
+}
+details[open] > :not(summary, dialog) {
+  animation: var(--reveal);
+}
+@supports selector(details::details-content) and (interpolate-size: allow-keywords) {
+  :is(.profile-editor, .session-dependencies, .history-compare)::details-content {
+    interpolate-size: allow-keywords;
+    block-size: 0;
+    overflow: clip;
+    overflow-clip-margin: 5px;
+    transition:
+      block-size var(--shift) var(--settle),
+      content-visibility var(--shift) allow-discrete;
+  }
+  :is(.profile-editor, .session-dependencies, .history-compare)[open]::details-content {
+    block-size: auto;
+  }
+}
+
+/* Dialog and palette share a stepped entrance. Native focus and Escape are immediate. */
+.import-dialog[open] {
+  animation: bp-dialog 190ms var(--settle);
+}
+.import-dialog[open]::backdrop {
+  animation: bp-shade var(--shift) ease-out;
+}
+@media (max-width: 850px) {
+  .app[data-menu="true"] .sidebar {
+    animation: bp-drawer var(--arrive) var(--settle);
+  }
+  @supports (transition-behavior: allow-discrete) {
+    .app[data-menu="false"] .sidebar {
+      opacity: 0;
+      transform: translateX(-22px);
+      pointer-events: none;
+      transition:
+        opacity 120ms,
+        transform 120ms,
+        display 120ms allow-discrete;
+    }
+  }
+}
+
+/* Interactive controls. Use the same short travel for keyboard and pointer presses. */
+button,
+input,
+select,
+textarea,
+.add-menu > summary,
+.list > li,
+.session-card li,
+.project-mark,
+.state-badge,
+.run-panel > header,
+kbd {
+  transition:
+    background-color var(--shift),
+    border-color var(--shift),
+    color var(--shift),
+    box-shadow var(--shift),
+    opacity var(--shift),
+    transform var(--tap) steps(2);
+}
+body,
+.main,
+.sidebar,
+.host,
+.window-path,
+.appearance-options,
+.project-details,
+.run-panel {
+  transition:
+    background-color var(--shift),
+    color var(--shift),
+    border-color var(--shift);
+}
+fieldset:focus-within,
+.session-card:focus-within {
+  border-color: var(--accent);
+}
+.nav button:is(:hover, :focus-visible) .pixel-icon {
+  color: var(--accent);
+}
+:is(.favorite[aria-pressed="true"], .selected .project-mark, input[type="checkbox"]:checked) {
+  animation: bp-pop 190ms var(--settle);
+}
+@media (hover: hover) {
+  .session-card li:hover {
+    background-color: var(--subtle);
+  }
+  .quick:hover kbd,
+  .project-link:hover .project-mark {
+    border-color: var(--accent);
+  }
+  .primary:enabled:hover,
+  .add-menu > summary:hover {
+    box-shadow: 2px 3px 0 var(--divider);
+    background-color: color-mix(in srgb, var(--accent) 90%, var(--text));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) {
+    & button:enabled:active,
+    & .add-menu > summary:active {
+      transform: translate(1px, 2px);
+      box-shadow: none;
+    }
+    & .nav button:is(:hover, :focus-visible) .pixel-icon {
+      translate: 2px 0;
+    }
+    & .quick:hover kbd {
+      transform: translateY(-2px);
+    }
+    & .project-link:hover .project-mark {
+      transform: translateY(-2px);
+    }
+    & button:enabled:hover > .lucide {
+      animation: bp-spark 220ms steps(4);
+    }
+  }
+}
+
+/* Bounded feedback on panels, persistent activity only for in-flight operations. */
+.run-tabs,
+.combined-output,
+.run-panel:not([hidden]) {
+  animation: var(--reveal);
+}
+.run-grid.split .run-panel:not([hidden]) {
+  animation: bp-split 210ms var(--settle);
+}
+.run-panel .state-badge,
+.run-panel footer .primary {
+  animation: bp-pop 185ms var(--settle);
+}
+.run-plot-column:not(.gap, .zero) {
+  transition: clip-path 185ms steps(6, end);
+}
+.run-plot-grid {
+  position: relative;
+  overflow: hidden;
+}
+.run-plot-grid::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 8%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--trace));
+  opacity: 0;
+  animation: bp-scope 460ms steps(36);
+}
+[data-working],
+[aria-busy="true"] {
+  position: relative;
+}
+:is([data-working], [aria-busy="true"])::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: auto 0 -1px;
+  height: 3px;
+  background: repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 8px);
+  opacity: 0.75;
+  clip-path: inset(0 65% 0 0);
+  animation: bp-working 990ms steps(12) infinite alternate;
+}
+.notice[data-working]::after,
+div[aria-busy="true"]::after,
+form[aria-busy="true"]::after {
+  color: var(--accent);
+}
+
+@keyframes bp-reveal {
+  from {
+    opacity: 0.22;
+  }
+}
+@keyframes bp-panel {
+  from {
+    opacity: 0.35;
+    transform: translateY(7px);
+  }
+}
+@keyframes bp-heading {
+  from {
+    opacity: 0.5;
+    transform: translateX(-8px);
+  }
+}
+@keyframes bp-pixel {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes bp-spark {
+  0% {
+    opacity: 0.35;
+    transform: translateY(2px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes bp-pop {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.04);
+  }
+}
+@keyframes bp-dialog {
+  from {
+    opacity: 0.2;
+    transform: translateY(9px) scale(0.985);
+  }
+}
+@keyframes bp-shade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes bp-drawer {
+  from {
+    opacity: 0.2;
+    transform: translateX(-28px);
+  }
+}
+@keyframes bp-split {
+  from {
+    opacity: 0.45;
+  }
+}
+@keyframes bp-cursor {
+  0%,
+  48% {
+    opacity: 0.12;
+  }
+  24%,
+  70% {
+    opacity: 1;
+  }
+}
+@keyframes bp-scan {
+  from {
+    transform: scaleX(0);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scaleX(1);
+    opacity: 0.85;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+@keyframes bp-working {
+  to {
+    clip-path: inset(0 0 0 65%);
+  }
+}
+@keyframes bp-scope {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0.28;
+  }
+  88% {
+    opacity: 0.28;
+  }
+  100% {
+    transform: translateX(1250%);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  dialog::backdrop {
+    animation: none !important;
+  }
+  details::details-content {
+    transition: none !important;
+  }
+}
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+[data-reduce-motion="true"] dialog::backdrop {
+  animation: none !important;
+}
+[data-reduce-motion="true"] details::details-content {
+  transition: none !important;
+}

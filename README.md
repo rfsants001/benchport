@@ -2,28 +2,31 @@
 
 # Benchport
 
-Bring your project back to the desktop in one step. A **session** brings together the apps, files, folders, links and local services you need for a task. Check what is available, open the available items and return to the same setup tomorrow.
+Bring your project back to the desktop in one step. A **session** brings together the apps, files, folders, links and local services you need for a task. Review what’s ready before launch and return to the same setup tomorrow.
 
-[Download](#download) · [First session](#first-session) · [Screenshots](#screenshots) · [Windows and WSL](#windows-and-wsl) · [Run from source](#run-from-source)
+<p>
+  <a href="https://github.com/rfsants001/benchport/actions/runs/49705355886/artifacts/16956709649"><img src=".github/images/download-windows.svg" width="292" height="66" alt="Download Benchport for Windows x64 (ZIP)" /></a>
+  <a href="https://github.com/rfsants001/benchport/actions/runs/49705355886/artifacts/16956828964"><img src=".github/images/download-macos.svg" width="292" height="66" alt="Download Benchport for macOS on Apple silicon (ZIP)" /></a>
+</p>
+
+<sub>GitHub sign-in required · Unsigned test builds · <a href="#download">Installation and availability</a></sub>
+
+[First session](#first-session) · [Screenshots](#screenshots) · [Windows and WSL](#windows-and-wsl) · [Run from source](#run-from-source)
 
 ![Split workspace running a storefront and an API with independent terminals, live CPU and memory graphs](.github/images/workspace-telemetry.png)
 
 ## Download
 
-Benchport is in development. There are no published installers on [GitHub Releases](https://github.com/rfsants001/benchport/releases) yet. You can [build from source](#run-from-source) or use a test package from a completed [Desktop installers run](https://github.com/rfsants001/benchport/actions/workflows/installers.yml).
-
-1. Sign in to GitHub, open a successful run and scroll to **Artifacts**. If there is no run with current artifacts, use the source instructions below.
-2. Download the archive for your OS and extract it. New artifact names include the Git revision. Check **Preferences** in the app to identify the build.
-3. Choose the installer for your system.
+The buttons above download ZIP archives from [Desktop installers](https://github.com/rfsants001/benchport/actions/runs/49705355886). Sign in to GitHub, download the archive for your system and extract it. These builds expire on **16 March 2027 at 02:53 UTC**. After that, check [newer builds](https://github.com/rfsants001/benchport/actions/workflows/installers.yml) or [build from source](#run-from-source).
 
 | System | Package |
 | --- | --- |
-| Windows | Open the setup `.exe` or `.msi` and follow the wizard. |
-| macOS | Open the `.dmg` and copy Benchport to Applications. |
+| Windows x64 | Open the `.exe` in `nsis/` or the `.msi` in `msi/`. Choose one installer. |
+| macOS (Apple silicon) | Open the `.dmg` in `dmg/` and drag Benchport to Applications. |
 | Debian / Ubuntu / WSLg | In the download directory run `sudo apt install ./your-package.deb` with the actual filename. |
 | Fedora and other Linux desktops | Use the `.rpm` or make the `.AppImage` executable and launch it. |
 
-The [installer workflow](.github/workflows/installers.yml) is triggered manually. Test builds may be unsigned. Verify the source and revision before installing.
+These test packages are built from [`7407f9e`](https://github.com/rfsants001/benchport/commit/7407f9e97cef3056b619cb978746313cc53c66fe). Verify the source before installing. For Linux, see the [installer workflow](https://github.com/rfsants001/benchport/actions/workflows/installers.yml).
 
 ## First session
 

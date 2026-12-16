@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="292" height="66" viewBox="0 0 292 66" role="img" aria-labelledby="title">
+  <title id="title">Download for Windows · x64 · ZIP</title>
+  <g shape-rendering="crispEdges">
+    <path fill="#774330" d="M6 4h280v3h3v3h3v50h-3v3h-3v3H6v-3H3v-3H0V10h3V7h3z"/>
+    <path fill="#ffac72" d="M6 0h280v3h3v3h3v50h-3v3h-3v3H6v-3H3v-3H0V6h3V3h3z"/>
+    <path fill="#1a1921" d="M59 2h225v3h3v3h3v46h-3v3h-3v3H59z"/>
+    <path fill="#18171e" transform="translate(17 16)" d="M0 2h12v12H0zM14 2h12v12H14zM0 16h12v12H0zM14 16h12v12H14z"/>
+    <path fill="#ffac72" transform="translate(253 21)" d="M8 0h4v9h3V6h3v4h-3v3h-3v3H8v-3H5v-3H2V6h3v3h3zM0 16h3v3h14v-3h3v6H0z"/>
+  </g>
+  <text x="73" y="27" font-family="Arial, sans-serif" font-size="15" font-weight="bold" fill="#fff0d4">Download for Windows</text>
+  <text x="73" y="46" font-family="Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="bold" fill="#ffac72">x64 · ZIP</text>
+</svg>

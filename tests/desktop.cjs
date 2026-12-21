@@ -11,7 +11,11 @@ const assert = require("node:assert/strict");
     args: ["--disable-gpu"],
   });
   try {
-    const page = await browser.newPage({ viewport: { width: 1450, height: 920 }, reducedMotion: "reduce" });
+    const page = await browser.newPage({
+      viewport: { width: 1450, height: 920 },
+      locale: "en-US",
+      reducedMotion: "reduce",
+    });
     page.setDefaultTimeout(9000);
     page.on("dialog", (d) => d.accept());
     const errors = [];
@@ -53,8 +57,40 @@ const assert = require("node:assert/strict");
         async invoke(name, args = {}) {
           calls.push([name, args]);
           if (name === "history_options" || name === "close_run") return;
-          if (name === "app_version") return "Benchport 0.1.0";
-          if (name === "session_checks" || name === "all_memberships") return {};
+          if (name === "set_language") return;
+          if (name === "monitor_snapshot")
+            return [
+              {
+                source: "run:run-1",
+                guest: null,
+                roots: [53],
+                readings: [
+                  { pid: 53, cpu: 13, bytes: 10485760 },
+                  { pid: 99, cpu: 7, bytes: 10485760 },
+                ],
+              },
+              { source: "run:run-2", guest: null, roots: [99], readings: [{ pid: 99, cpu: 7, bytes: 10485760 }] },
+            ];
+          if (name === "app_version") return "Benchport 0.2.0";
+          if (name === "session_checks") return {};
+          if (name === "list_groups")
+            return [
+              { id: "g1", name: "Team", parent: null },
+              { id: "child", name: "Product", parent: "g1" },
+            ];
+          if (name === "all_memberships") return { 0: ["child"], 1: [] };
+          if (name === "plugin:dialog|open") return ["/apps/Design.exe", "/apps/Design.exe", "/apps/Writer.exe"];
+          if (name === "add_project") {
+            const item = {
+              id: String(projects.length),
+              name: args.name,
+              origin_kind: args.originKind,
+              local_ref: args.path,
+              icon: null,
+            };
+            projects.push(item);
+            return item;
+          }
           if (name === "catalog_profiles")
             return (await Promise.all(projects.map((p) => this.invoke("list_profiles", { projectId: p.id })))).flat();
           if (name === "recipe_requirements") return [];
@@ -125,7 +161,10 @@ const assert = require("node:assert/strict");
                 ];
           if (name === "launch_order") return args.profiles.map((profile) => ({ profile, waits_on: [] }));
           if (["dependencies", "list_previews", "list_networks"].includes(name)) return [];
-          if (name === "vpn_status") return null;
+          if (name === "vpn_status") {
+            if (window.vpnDown) throw Error("Test connection failure");
+            return { availability: "Client available", host_status: "Connected", networks: [], peers: [] };
+          }
           if (name === "list_projects") return projects;
           if (name === "list_attempts")
             return [
@@ -203,7 +242,35 @@ const assert = require("node:assert/strict");
       };
     });
     await page.goto("https://benchport.test/");
-    await page.locator(".opening img").waitFor();
+    await page.locator(".tour-art pre").waitFor();
+    const tour = page.locator(".opening");
+    const shapes = new Set();
+    for (let i = 0; i < 4; i++) {
+      if (i) await tour.getByRole("button", { name: "Next", exact: true }).click();
+      await page.waitForFunction(
+        (i) => document.querySelector(".tour-progress span")?.textContent.includes("0" + (i + 1) + " /"),
+        i,
+      );
+      const pre = page.locator(".tour-art pre");
+      const first = await pre.textContent();
+      shapes.add(first);
+      await page.waitForTimeout(100);
+      assert.equal(await pre.textContent(), first);
+    }
+    assert.equal(shapes.size, 4);
+    await tour.getByRole("button", { name: "Back", exact: true }).click();
+    await tour.getByRole("combobox").selectOption("pt-BR");
+    await tour.getByText("Abrir monitor").waitFor();
+    await tour.getByRole("combobox").selectOption("en");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const art = page.locator(".tour-art pre");
+    const before = await art.textContent();
+    await page.waitForFunction((frame) => document.querySelector(".tour-art pre").textContent !== frame, before);
+    await tour.getByRole("button", { name: "Pause animation" }).click();
+    const frozen = await art.textContent();
+    await page.waitForTimeout(220);
+    assert.equal(await art.textContent(), frozen);
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.keyboard.press("Escape");
 
     const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -249,6 +316,93 @@ const assert = require("node:assert/strict");
       await click("Open all");
       await page.waitForFunction(() => window.benchportCalls.filter(([n]) => n === "start_run").length === 2);
       await page.waitForTimeout(250);
+      if (process.env.BENCHPORT_FULL_UI === "1") {
+        const checks = [];
+        const navigate = async (index) => {
+          // The normal suite covers the drawer. Use each nav destination directly
+          // here to isolate layout changes from menu open/close timing.
+          await page
+            .locator("nav.nav button")
+            .nth(index)
+            .evaluate((button) => button.click());
+          await page.waitForTimeout(45);
+        };
+        for (const locale of ["en", "pt-BR"])
+          for (const mode of ["Dark", "Light"])
+            for (const family of ["Classic", "Phosphor", "Lagoon", "Orchid", "Arcade"]) {
+              await page.setViewportSize({ width: 1200, height: 800 });
+              await navigate(7);
+              await page.locator(".page .language-picker select").selectOption(locale);
+              await click(locale === "en" ? mode : mode === "Dark" ? "Escuro" : "Claro");
+              await page.locator("button.theme-chip").filter({ hasText: family }).click();
+              const contrast = await page.evaluate(() => {
+                const style = getComputedStyle(document.documentElement);
+                const luminance = (name) => {
+                  const hex = style.getPropertyValue(name).trim();
+                  const [r, g, b] = [1, 3, 5]
+                    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+                    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+                  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                };
+                const bg = luminance("--surface");
+                return Math.min(
+                  ...["--accent", "--text", "--text-2", "--success", "--danger"].map((name) => {
+                    const x = luminance(name);
+                    return (Math.max(x, bg) + 0.05) / (Math.min(x, bg) + 0.05);
+                  }),
+                );
+              });
+              assert.ok(contrast >= 4.5, family + " " + mode + " " + contrast);
+              for (const [width, height] of [
+                [1200, 800],
+                [900, 600],
+                [640, 480],
+                [426, 320],
+              ]) {
+                await page.setViewportSize({ width, height });
+                for (let i = 0; i < 8; i++) {
+                  await navigate(i);
+                  const result = await page.evaluate(() => {
+                    const main = document.querySelector("main.main"),
+                      active = document.querySelector(".page:not([hidden])");
+                    return {
+                      title: active?.querySelector("h1")?.textContent,
+                      dx: main.scrollWidth - main.clientWidth,
+                      clipped: [...active.querySelectorAll("button:not(.project-link), label, th")]
+                        .filter((node) => node.offsetWidth && node.scrollWidth > node.clientWidth + 4)
+                        .map((node) => node.tagName),
+                    };
+                  });
+                  checks.push(result);
+                  assert.ok(
+                    result.title && result.dx <= 1 && !result.clipped.length,
+                    JSON.stringify({ locale, mode, family, width, result }),
+                  );
+                }
+              }
+            }
+        await page.setViewportSize({ width: 1450, height: 920 });
+        await page.locator(".page .language-picker select").selectOption("en");
+        await page.locator("button.theme-chip").filter({ hasText: "Classic" }).click();
+        await click("Dark");
+        console.log(checks.length + " layout checks and theme contrast passed");
+      }
+      await go("Monitor");
+      await page.locator(".monitor .run-plot.cpu strong").getByText("20.0%").waitFor();
+      await page.locator(".monitor .run-plot.ram strong").getByText("20 MiB").waitFor();
+      await page.locator(".monitor select").selectOption("session:s1");
+      await page.locator(".monitor .run-plot.cpu strong").getByText("20.0%").waitFor();
+      await page.locator(".monitor select").selectOption("group:g1");
+      await page
+        .locator(".process-list tbody")
+        .getByText(/Storefront/)
+        .waitFor();
+      assert.equal(await page.locator(".process-list tbody tr").count(), 1);
+      await click("Pause sampling");
+      const count = (await calls()).filter(([n]) => n === "monitor_snapshot").length;
+      await page.waitForTimeout(1160);
+      assert.equal((await calls()).filter(([n]) => n === "monitor_snapshot").length, count);
+      await click("Resume sampling");
       await go("Sessions");
       await click("Open session");
       await click("Return to workspace");
@@ -261,6 +415,14 @@ const assert = require("node:assert/strict");
       await page.evaluate(() => (window.fail = false));
       await go("Network");
       await page.getByText("Active grant").waitFor();
+      await page.getByText("Client available", { exact: true }).waitFor();
+      await page.evaluate(() => (window.vpnDown = true));
+      await click("Refresh");
+      await page.getByText("Client status unknown").waitFor();
+      assert.equal(await btn("Connect").isDisabled(), true);
+      await page.evaluate(() => (window.vpnDown = false));
+      await click("Refresh");
+      await page.getByText("Client available", { exact: true }).waitFor();
       await page.getByText(/Could not refresh/).waitFor();
       assert.equal(await btn("Revoke access").count(), 1);
       await go("Preferences");
@@ -283,7 +445,7 @@ const assert = require("node:assert/strict");
       await page.getByRole("heading", { name: "History" }).waitFor();
       console.log("Cancel, draft, remove, shared runs, stale grants and quick switch passed");
       const overflow = [];
-      for (const theme of ["Carbon", "Paper"]) {
+      for (const theme of ["Dark", "Light"]) {
         await go("Preferences");
         await click(theme);
         for (const [width, height] of [
@@ -293,7 +455,16 @@ const assert = require("node:assert/strict");
           [426, 320],
         ]) {
           await page.setViewportSize({ width, height });
-          for (const name of ["Library", "Workspace", "History", "Sessions", "Recipes", "Network", "Preferences"]) {
+          for (const name of [
+            "Library",
+            "Workspace",
+            "Monitor",
+            "History",
+            "Sessions",
+            "Recipes",
+            "Network",
+            "Preferences",
+          ]) {
             await go(name);
             if (name === "Sessions") {
               await click("Create session");
@@ -312,7 +483,7 @@ const assert = require("node:assert/strict");
       }
       assert.deepEqual(overflow, []);
       assert.deepEqual(errors, []);
-      console.log("7 screens × 4 sizes × 2 themes passed");
+      console.log("8 screens × 4 sizes × 2 modes passed");
 
       // Observe real CSS and layout effects, independent of machine or frame rate.
       const motionOff = () =>
@@ -378,6 +549,24 @@ const assert = require("node:assert/strict");
       assert.equal(await motionOff(), true);
       assert.deepEqual(errors, []);
       console.log("Motion, reorder, terminal continuity and both reduced-motion overrides passed");
+      await go("Library");
+      await page.locator(".add-menu summary").click();
+      await click("Add multiple apps");
+      await page.getByText(/Added 2 · Skipped 1 · Errors 0/).waitFor();
+      assert.equal((await calls()).filter(([name]) => name === "add_project").length, 2);
+      await go("Preferences");
+      await click("Lagoon");
+      await page.locator(".page .language-picker select").selectOption("pt-BR");
+      await page.getByRole("heading", { name: "Preferências" }).waitFor();
+      await page.reload();
+      await page.getByRole("heading", { name: "Sessões", exact: true }).waitFor();
+      assert.equal(await page.locator(".opening").count(), 0);
+      assert.equal(await page.locator("html").getAttribute("data-family"), "lagoon");
+      await click("Criar sessão");
+      await page.getByLabel("Categoria da sessão").fill("Análise de dados");
+      await btn("+ conjuntos de dados").waitFor();
+      assert.deepEqual(errors, []);
+      console.log("Batch, app language, palette persistence, new templates and tour completion passed");
     } catch (e) {
       console.log((await page.locator("body").innerText()).slice(-600));
       throw e;

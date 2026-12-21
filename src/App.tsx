@@ -16,11 +16,15 @@ import {
   listDependencies,
 } from "./api";
 import type { ItemResult } from "./components/WorkSessionEditor";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useListMotion, useMotionPreference, useRouteMarker } from "./motion";
+import { useEffect, useRef, useState } from "react";
+import { groupIds } from "./telemetry";
+import { Appearance, useAppearance } from "./components/Appearance";
+import { diagnostic, t, useLanguage } from "./i18n";
+import { Monitor } from "./components/Monitor";
+import { useListMotion, useRouteMarker } from "./motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
-import { Icon, pages, routes, Palette, type Page } from "./components/Navigation";
+import { Icon, pageLabels, routes, Palette, type Page } from "./components/Navigation";
 import { Play, FolderPlus, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import {
   addProject,
@@ -68,10 +72,10 @@ import { SessionsPage, type CatalogProfile, type LiveSession } from "./component
 import { RecipesPage } from "./components/RecipesPage";
 import { NetworkPage } from "./components/NetworkPage";
 import { RunHistory } from "./components/RunHistory";
-import { readableAccent, type Accent } from "./appearance";
 import { Opening } from "./components/Opening";
 
 interface ActiveRun {
+  projectId: string;
   runId: string;
   label: string;
   projectName: string;
@@ -82,8 +86,6 @@ interface ActiveRun {
   profileRevision?: number;
   port?: number;
 }
-
-type Theme = "paper" | "carbon" | "system";
 
 interface SavedView {
   name: string;
@@ -111,18 +113,9 @@ function readViews(): SavedView[] {
 }
 
 export function App() {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem("benchport.theme");
-    return stored === "paper" || stored === "system" ? stored : "carbon";
-  });
-  const [accent, setAccent] = useState<Accent>(() => {
-    const stored = localStorage.getItem("benchport.accent");
-    return stored === "cobalt" || stored === "berry" || stored === "custom" ? stored : "default";
-  });
-  const [customAccent, setCustomAccent] = useState(() => {
-    const stored = localStorage.getItem("benchport.customAccent");
-    return stored && /^#[0-9a-f]{6}$/i.test(stored) ? stored : "#d28558";
-  });
+  useLanguage();
+  const settings = useAppearance();
+  const { compact, motionDisabled } = settings;
   const { ask, dialog } = useDecision();
   const [archived, setArchive] = useState<Project[]>([]);
   const [pendingCleanup, setPendingCleanup] = useState(0);
@@ -138,11 +131,12 @@ export function App() {
   const libraryMotion = useListMotion<HTMLUListElement>(":scope > li");
   const [menu, setMenu] = useState(false);
   const [filter, setFilter] = useState("all");
-  const [compact, setCompact] = useState(() => localStorage.getItem("benchport.compact") === "true");
-  const [large, setLarge] = useState(() => localStorage.getItem("benchport.large") === "true");
   const [privateMode, setPrivateMode] = useState(false);
   const [capture, setCapture] = useState(false);
-  const [retain, setRetain] = useState(() => Number(localStorage.getItem("benchport.keep")) || 100);
+  const [retain, setRetain] = useState(() => {
+    const saved = Number(localStorage.getItem("benchport.keep"));
+    return [10, 50, 100, 250, 500].includes(saved) ? saved : 100;
+  });
   async function historySettings(privacy: boolean, count: number, context: boolean) {
     await historyOptions(privacy, count, context);
     setPrivateMode(privacy);
@@ -153,10 +147,7 @@ export function App() {
   const [presentation, setPresentation] = useState(false);
   useEffect(() => {
     localStorage.setItem("benchport.home", home);
-    localStorage.setItem("benchport.compact", String(compact));
-    localStorage.setItem("benchport.large", String(large));
-    document.documentElement.dataset.large = String(large);
-  }, [home, compact, large]);
+  }, [home]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenu(false);
@@ -183,11 +174,7 @@ export function App() {
       void off.then((dispose) => dispose());
     };
   }, []);
-  const [intro, setIntro] = useState(() => localStorage.getItem("benchport.intro") !== "seen");
-  const [reduceMotion, setReduceMotion] = useState(() => localStorage.getItem("benchport.reduceMotion") === "true");
-  const motionDisabled = useMotionPreference(reduceMotion);
-  const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
-  const resolvedTheme = theme === "system" ? (systemDark ? "carbon" : "paper") : theme;
+  const [intro, setIntro] = useState(() => localStorage.getItem("benchport.tour.v2") !== "seen");
   const [wide, setWide] = useState(() => matchMedia("(min-width: 1050px)").matches);
   const [split, setSplit] = useState(false);
   const [combined, setCombined] = useState(false);
@@ -223,29 +210,11 @@ export function App() {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [membership, setMembership] = useState<Record<string, string[]>>({});
 
-  useLayoutEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme;
-    localStorage.setItem("benchport.theme", theme);
-    localStorage.setItem("benchport.reduceMotion", String(reduceMotion));
-  }, [theme, resolvedTheme, reduceMotion]);
-
-  useLayoutEffect(() => {
-    const color = readableAccent(accent, customAccent, resolvedTheme);
-    if (color) document.documentElement.style.setProperty("--accent", color);
-    else document.documentElement.style.removeProperty("--accent");
-    localStorage.setItem("benchport.accent", accent);
-    localStorage.setItem("benchport.customAccent", customAccent);
-  }, [accent, customAccent, resolvedTheme]);
-
   useEffect(() => {
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
     const windowWidth = matchMedia("(min-width: 1050px)");
-    const onScheme = () => setSystemDark(scheme.matches);
     const onWidth = () => setWide(windowWidth.matches);
-    scheme.addEventListener("change", onScheme);
     windowWidth.addEventListener("change", onWidth);
     return () => {
-      scheme.removeEventListener("change", onScheme);
       windowWidth.removeEventListener("change", onWidth);
     };
   }, []);
@@ -253,19 +222,19 @@ export function App() {
   useEffect(() => {
     void appVersion()
       .then(setVersion)
-      .catch((e) => setError(String(e)));
-    void historyOptions(false, retain, false).catch((e) => setError(String(e)));
-    void retryCleanup().catch((cause) => setError(String(cause)));
-    void loadCatalog().catch((cause) => setError(String(cause)));
+      .catch((e) => setError(diagnostic(e)));
+    void historyOptions(false, retain, false).catch((e) => setError(diagnostic(e)));
+    void retryCleanup().catch((cause) => setError(diagnostic(cause)));
+    void loadCatalog().catch((cause) => setError(diagnostic(cause)));
   }, []);
 
   function perform(action: () => Promise<unknown>) {
     setError("");
-    void action().catch((cause) => setError(String(cause)));
+    void action().catch((cause) => setError(diagnostic(cause)));
   }
 
   function dismissIntro() {
-    localStorage.setItem("benchport.intro", "seen");
+    localStorage.setItem("benchport.tour.v2", "seen");
     setIntro(false);
     requestAnimationFrame(() =>
       (page === "appearance"
@@ -289,7 +258,7 @@ export function App() {
   }
 
   async function newGroup() {
-    const name = window.prompt("Group name");
+    const name = window.prompt(t("groupName"));
     if (!name) return;
     await createGroup(name, null);
     setGroups(await listGroups());
@@ -312,11 +281,7 @@ export function App() {
   }
 
   const activeGroup = groups.find((group) => group.id === groupFilter);
-  const visibleGroups = new Set(groupFilter === null ? [] : [groupFilter]);
-  for (let size = -1; size !== visibleGroups.size; ) {
-    size = visibleGroups.size;
-    for (const group of groups) if (group.parent && visibleGroups.has(group.parent)) visibleGroups.add(group.id);
-  }
+  const visibleGroups = groupIds(groups, groupFilter);
   function storeViews(items: SavedView[]) {
     localStorage.setItem("benchport.views", JSON.stringify(items));
     setViews(items);
@@ -335,17 +300,70 @@ export function App() {
       multiple: false,
       title:
         kind === "folder"
-          ? "Choose project folder"
+          ? t("chooseProjectFolder")
           : kind === "portable"
-            ? "Choose executable"
-            : "Choose installed app",
+            ? t("chooseExecutable")
+            : t("chooseInstalledApp"),
       filters:
         kind === "installed_app" && !mac
-          ? [{ name: "Installed application", extensions: windows ? ["lnk", "exe"] : ["desktop"] }]
+          ? [{ name: t("installedApplication"), extensions: windows ? ["lnk", "exe"] : ["desktop"] }]
           : undefined,
     });
   }
 
+  async function addApplications() {
+    const mac = /Mac/i.test(navigator.platform);
+    const picked = await open({
+      title: t("chooseInstalledApps"),
+      directory: mac,
+      multiple: true,
+      filters: mac
+        ? undefined
+        : [
+            {
+              name: t("installedApplications"),
+              extensions: /Win/i.test(navigator.platform) ? ["exe", "lnk"] : ["desktop"],
+            },
+          ],
+    });
+    if (!picked) return;
+    const normalize = (path: string) =>
+      /Win/i.test(navigator.platform) ? path.replace(/\//g, "\\").toLowerCase() : path;
+    const known = new Set(
+      [...projects, ...archived].filter((p) => p.origin_kind === "installed_app").map((p) => normalize(p.local_ref)),
+    );
+    const added: Project[] = [];
+    let skipped = 0,
+      failed = 0;
+    for (const path of Array.isArray(picked) ? picked : [picked]) {
+      if (known.has(normalize(path))) {
+        skipped++;
+        continue;
+      }
+      const name = path
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.(app|lnk|desktop|exe)$/i, "");
+      if (!name) {
+        failed++;
+        continue;
+      }
+      try {
+        const item = await addProject(path, name, "installed_app");
+        known.add(normalize(path));
+        added.push(item);
+        if (groupFilter) await assignProjectToGroup(item.id, groupFilter);
+      } catch {
+        failed++;
+      }
+    }
+    await loadCatalog();
+    setQuery("");
+    setFilter("installed_app");
+    if (added.length) await selectProject(added[0]);
+    setBatch({ added: added.length, skipped, failed });
+  }
+  const [batch, setBatch] = useState<{ added: number; skipped: number; failed: number }>();
   async function addOrigin(kind: Project["origin_kind"], reveal = true) {
     const picked = await pickOrigin(kind);
     if (typeof picked !== "string") return;
@@ -380,7 +398,7 @@ export function App() {
       project.origin_kind === "folder"
         ? detectCommands(project.local_ref)
         : Promise.resolve(
-            project.origin_kind === "portable" ? [{ label: "Execute", command: project.local_ref, args: [] }] : [],
+            project.origin_kind === "portable" ? [{ label: t("execute"), command: project.local_ref, args: [] }] : [],
           ),
       listProfiles(project.id),
     ]);
@@ -396,14 +414,10 @@ export function App() {
     const changes = await previewMove(project.id, picked);
     if (
       (await ask({
-        title: "Relocate " + project.name + "?",
+        title: t("relocate") + " " + project.name + "?",
         sensitive: true,
-        lines: [
-          project.local_ref + " → " + picked,
-          ...changes,
-          "Moved profiles will recheck preparation and runtime paths. External folders stay in place.",
-        ],
-        accept: "Update paths",
+        lines: [project.local_ref + " → " + picked, ...changes, t("movedProfilesWillRecheckPreparationAndRuntime")],
+        accept: t("updatePaths"),
       })) !== "accept"
     )
       return;
@@ -417,7 +431,7 @@ export function App() {
     if (!selected) return;
     const cmd = commands.find((c) => c.label === chosen);
     if (!cmd) return;
-    const name = window.prompt("Profile name", cmd.label);
+    const name = window.prompt(t("profileName"), cmd.label);
     if (!name) return;
     const projectSelection = selection.current;
     const profile = await saveProfile({
@@ -458,9 +472,9 @@ export function App() {
     profile?: RunProfile,
     sessionName?: string,
   ) {
-    if (launch.current?.signal.aborted) throw new Error("Launch cancelled.");
+    if (launch.current?.signal.aborted) throw new Error(t("launchCancelled"));
     if (profile?.steps.length) {
-      setPreparingName("Preparing " + profile.name);
+      setPreparingName(t("preparing") + " " + profile.name);
       preparingProfile.current = profile.id;
       try {
         await prepareProfile(project.id, profile.id, !workOpening.current && skipOptional === profile.id);
@@ -468,7 +482,7 @@ export function App() {
         preparingProfile.current = undefined;
       }
     }
-    if (launch.current?.signal.aborted) throw new Error("Launch cancelled.");
+    if (launch.current?.signal.aborted) throw new Error(t("launchCancelled"));
     const runId = await startRun({
       command,
       args,
@@ -491,6 +505,7 @@ export function App() {
         runId,
         label,
         projectName: project.name,
+        projectId: project.id,
         generation: 0,
         commandLine: [command, ...args].join(" "),
         directory: cwd,
@@ -529,16 +544,16 @@ export function App() {
   }
 
   async function waitForProvider(runId: string, row: CatalogProfile) {
-    setPreparingName("Waiting for " + row.project.name + " · " + row.profile.name);
+    setPreparingName(t("waitingFor") + " " + row.project.name + " · " + row.profile.name);
     for (let tries = 0; tries < 120; tries++) {
-      if (launch.current?.signal.aborted) throw new Error("Launch cancelled.");
+      if (launch.current?.signal.aborted) throw new Error(t("launchCancelled"));
       const state = await getRunState(runId);
       if (state?.state === "completed" && !row.profile.readiness) return;
       if (state?.state === "running" && (!row.profile.readiness || (await runReadiness(runId))?.ready)) return;
       if (!state || state.state === "failed" || state.state === "stopped" || state.state === "completed") break;
       await new Promise((resolve) => window.setTimeout(resolve, 500));
     }
-    throw new Error(row.project.name + " did not become ready. Review its output in Workspace or History.");
+    throw new Error(row.project.name + " " + t("didNotBecomeReadyReviewItsOutput"));
   }
 
   const workOpening = useRef(false);
@@ -579,11 +594,13 @@ export function App() {
   }
 
   async function openWorkSession(session: SavedSession, requested?: string[]) {
-    if (!requested) {
-      const active = sessions.find((s) => s.id === session.id && s.runs.some((id) => runStates[id] === "running"));
+    if (!requested || presentation) {
+      const active =
+        !requested && sessions.find((s) => s.id === session.id && s.runs.some((id) => runStates[id] === "running"));
       const [issues, catalog] = await Promise.all([checkSession(session.id), catalogProfiles()]);
-      const available = session.items.filter((i) => !issues[i.id]);
-      const lines = session.items.map((i) => {
+      const selection = requested ? session.items.filter((i) => requested.includes(i.id)) : session.items;
+      const available = selection.filter((i) => !issues[i.id]);
+      const lines = selection.map((i) => {
         const run = catalog.find((c) => c.profile.id === i.value);
         const where = run
           ? run.project.name + " · " + run.profile.dir + " · " + [run.profile.command, ...run.profile.args].join(" ")
@@ -594,23 +611,25 @@ export function App() {
           (issues[i.id] ? "[!] " : i.waits_for ? "[~] " : "[+] ") +
           i.label +
           " · " +
-          (issues[i.id] || where || "Unbound")
+          (diagnostic(issues[i.id] || "") || where || t("unbound"))
         );
       });
       if (!available.length) {
-        setError("Nothing ready. Edit " + session.name + " to restore the missing items.");
+        setError(t("nothingReadyEdit") + " " + session.name + " " + t("toRestoreTheMissingItems"));
         return;
       }
       const answer = await ask({
-        title: session.name + " · " + available.length + "/" + session.items.length + " available",
+        title: session.name + " · " + available.length + "/" + selection.length + " " + t("available"),
         sensitive: true,
-        lines: [...lines, "Only managed runs can be stopped here. External apps receive an open request."],
+        lines: [...lines, t("onlyManagedRunsCanBeStoppedHere")],
         accept: active
-          ? "Return to workspace"
-          : available.length === session.items.length
-            ? "Open all"
-            : "Open available",
-        alternate: active ? "Reopen available items" : undefined,
+          ? t("returnToWorkspace")
+          : requested
+            ? t("openItem")
+            : available.length === selection.length
+              ? t("openAll")
+              : t("openAvailable"),
+        alternate: active ? t("reopenAvailableItems") : undefined,
       });
       if (answer === "cancel") return;
       if (active && answer === "accept") {
@@ -657,22 +676,22 @@ export function App() {
         try {
           if (item.kind === "run_profile") {
             if (!catalog.some(({ profile }) => profile.id === item.value)) {
-              record(item.id, { status: "blocked", detail: "Choose an available run profile in Edit." });
+              record(item.id, { status: "blocked", detail: t("chooseAnAvailableRunProfileInEdit") });
               continue;
             }
             await startSession({ name: session.name, profiles: [item.value] }, started, catalog);
-            if (!started.has(item.value)) throw new Error("The run did not start.");
+            if (!started.has(item.value)) throw new Error(t("theRunDidNotStart"));
             record(item.id, { status: "running", runId: started.get(item.value) });
           } else {
             if (!item.value) {
-              record(item.id, { status: "blocked", detail: "Choose a local resource in Edit." });
+              record(item.id, { status: "blocked", detail: t("chooseALocalResourceInEdit") });
               continue;
             }
             await openSessionItem(session.id, item.id);
             record(item.id, { status: "dispatched" });
           }
         } catch (cause) {
-          record(item.id, { status: "failed", detail: String(cause) });
+          record(item.id, { status: "failed", detail: diagnostic(cause) });
         }
       }
       await Promise.all(
@@ -694,23 +713,23 @@ export function App() {
           if (!row || !runId || !row.profile.readiness) {
             record(item.id, {
               status: "blocked",
-              detail: "Start the linked profile with a readiness check configured.",
+              detail: t("startTheLinkedProfileWithAReadiness"),
             });
             return;
           }
-          record(item.id, { status: "opening", detail: "Waiting for readiness" });
+          record(item.id, { status: "opening", detail: t("waitingForReadiness") });
           try {
             await waitForProvider(runId, row);
-            if (signal.aborted) throw new Error("Launch cancelled.");
+            if (signal.aborted) throw new Error(t("launchCancelled"));
             await openSessionItem(session.id, item.id);
             record(item.id, { status: "dispatched" });
           } catch (cause) {
-            record(item.id, { status: "failed", detail: String(cause) });
+            record(item.id, { status: "failed", detail: diagnostic(cause) });
           }
         }),
       );
     } finally {
-      if (signal.aborted) setError("Launch cancelled. No more items will open. Already started items remain open.");
+      if (signal.aborted) setError(t("launchCancelledNoMoreItemsWillOpen"));
       if (started.size) {
         const ids = [...new Set(started.values())];
         rememberSession(session.id, session.name, ids);
@@ -734,19 +753,19 @@ export function App() {
     const execute = async () => {
       const catalog = snapshot ?? (await catalogProfiles());
       const order = await launchOrder(session.profiles);
-      if (!order.length) throw new Error("Select at least one profile.");
+      if (!order.length) throw new Error(t("selectAtLeastOneProfile"));
       const rows = order.map((step) => ({
         step,
         row: catalog.find((item) => item.profile.id === step.profile),
       }));
-      if (rows.some(({ row }) => !row)) throw new Error("A profile in this session no longer exists.");
+      if (rows.some(({ row }) => !row)) throw new Error(t("aProfileInThisSessionNoLonger"));
       const targets = new Map<string, string>();
       const newRuns: string[] = [];
       const providers = new Set(order.flatMap((step) => step.waits_on));
       try {
         for (const { step, row } of rows) {
           if (!row) continue;
-          if (launch.current?.signal.aborted) throw new Error("Launch cancelled.");
+          if (launch.current?.signal.aborted) throw new Error(t("launchCancelled"));
           const { project, profile } = row;
           let runId = workTargets?.get(profile.id);
           for (const candidate of runs.filter(
@@ -805,12 +824,13 @@ export function App() {
     if (
       !window.confirm(
         names.length
-          ? "Stop " +
+          ? t("stop") +
+              " " +
               session.name +
               "?\n\n" +
               names.join("\n") +
-              (exclusive.length < live.length ? "\n\nShared runs will stay active." : "")
-          : "Close " + session.name + "? Its shared runs will stay active.",
+              (exclusive.length < live.length ? "\n\n" + t("sharedRunsWillStayActive") : "")
+          : t("close") + " " + session.name + t("itsSharedRunsWillStayActive"),
       )
     )
       return;
@@ -826,14 +846,15 @@ export function App() {
     }
   }
 
-  function confirmRunImpact(item: ActiveRun, action: "Stop" | "Restart") {
+  function confirmRunImpact(item: ActiveRun, action: string) {
     const associated = sessions.filter((session) => session.runs.includes(item.runId));
     if (associated.length === 0) return true;
     return window.confirm(
       action +
         " " +
         item.projectName +
-        "?\n\nAffected sessions:\n" +
+        t("affectedSessions") +
+        "\n" +
         associated.map((session) => session.name).join("\n"),
     );
   }
@@ -862,15 +883,25 @@ export function App() {
     );
     const name = profile?.name ?? project.name;
     const choice = await ask({
-      title: "Remove " + name + "?",
+      title: t("remove") + " " + name + "?",
       danger: true,
-      accept: "Delete permanently",
-      alternate: profile ? undefined : "Archive instead",
+      accept: t("deletePermanently"),
+      alternate: profile ? undefined : t("archiveInstead"),
       lines: [
-        targets.length + " profiles · " + credentials + " credential sets · " + links.length + " dependencies",
-        linked.length ? "Sessions to repair · " + linked.map((s) => s.name).join(", ") : "No linked sessions.",
-        "Permanent deletion removes configuration and credentials. Files on disk stay untouched.",
-        ...(!profile ? ["Archive keeps settings and links for later restoration."] : []),
+        targets.length +
+          " " +
+          t("profiles") +
+          " · " +
+          credentials +
+          " " +
+          t("credentialSets") +
+          " " +
+          links.length +
+          " " +
+          t("dependencies"),
+        linked.length ? t("sessionsToRepair") + " " + linked.map((s) => s.name).join(", ") : t("noLinkedSessions"),
+        t("permanentDeletionRemovesConfigurationAndCredentialsFiles"),
+        ...(!profile ? [t("archiveKeepsSettingsAndLinksForLater")] : []),
       ],
     });
     if (choice === "cancel") return;
@@ -979,12 +1010,13 @@ export function App() {
                 <i key={index} className={dot === "1" ? "lit" : undefined} />
               ))}
             </span>{" "}
-            Benchport
+            {t("benchport")}
           </div>
           <button className="quick" onClick={() => setPalette("all")}>
-            Quick switch <kbd>Ctrl K</kbd>
+            {t("quickSwitch") + " "}
+            <kbd>{t("ctrlK")}</kbd>
           </button>
-          <nav ref={navigation} aria-label="Benchport" className="nav">
+          <nav ref={navigation} aria-label={t("benchport")} className="nav">
             {routes.map((route) => (
               <button
                 key={route}
@@ -995,14 +1027,14 @@ export function App() {
                 }}
               >
                 <Icon page={route} />
-                {pages[route][0]}
+                {pageLabels()[route][0]}
                 {page === route && <span className="route-marker" aria-hidden="true" />}
               </button>
             ))}
           </nav>
           {page === "projects" && (
             <>
-              <h3 className="eyebrow">Groups</h3>
+              <h3 className="eyebrow">{t("groups")}</h3>
               <div className="nav">
                 <button
                   aria-pressed={groupFilter === null}
@@ -1011,7 +1043,7 @@ export function App() {
                     setPage("projects");
                   }}
                 >
-                  All projects
+                  {t("allProjects")}
                 </button>
                 {groups.map((group) => (
                   <div className="group-row" key={group.id}>
@@ -1031,71 +1063,84 @@ export function App() {
                     </button>
                     <button
                       className="icon-only"
-                      aria-label={"Delete group " + group.name}
+                      aria-label={t("deleteGroup") + " " + group.name}
                       onClick={() => perform(() => dropGroup(group))}
                     >
                       <Trash2 size={14} />
                     </button>
                   </div>
                 ))}
-                <button onClick={() => perform(newGroup)}>+ New group</button>
+                <button onClick={() => perform(newGroup)}>{t("newGroup")}</button>
               </div>
             </>
           )}
           <div className="nav quit">
-            <button onClick={() => perform(quitBenchport)}>Quit Benchport</button>
+            <button onClick={() => perform(quitBenchport)}>{t("quitBenchport")}</button>
           </div>
           <div className="host">
-            <span aria-hidden="true">▪</span> My workstation
+            <span aria-hidden="true">▪</span>
+            {" " + t("myWorkstation")}
           </div>
         </aside>
 
         <main className="main">
           <div className="window-path eyebrow">
             <button className="menu-toggle" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-              {menu ? "× Close" : "☰ Menu"}
+              {menu ? t("closeLabel") : t("menu")}
             </button>
             <span className="route-label" key={page}>
-              Benchport &nbsp;/&nbsp; {pages[page][0]}
+              {t("benchportLabel") + "  "}
+              {pageLabels()[page][0]}
             </span>
             <span className="host-label">
-              {privateMode ? "[ OUTPUT OFF ]" : presentation ? "[ PRESENTING ]" : "[ LOCAL ]"}
+              {privateMode ? t("outputOff") : presentation ? t("presenting") : t("local")}
             </span>
             <button className="quick-mini" onClick={() => setPalette("all")}>
-              Ctrl K
+              {t("ctrlK")}
             </button>
           </div>
           {starting && (
             <div className="notice" role="status" data-working>
-              {preparingName || "Opening"}…
+              {preparingName || t("opening")}…
               <button
                 onClick={() => {
                   launch.current?.abort();
-                  setPreparingName("Cancelling launch");
+                  setPreparingName(t("cancellingLaunch"));
                   if (preparingProfile.current)
-                    void cancelPreparation(preparingProfile.current).catch((cause) => setError(String(cause)));
+                    void cancelPreparation(preparingProfile.current).catch((cause) => setError(diagnostic(cause)));
                 }}
               >
-                Cancel launch
+                {t("cancelLaunch")}
               </button>
             </div>
           )}
           {error && (
             <div className="notice" role="alert">
-              {error} <button onClick={() => setError("")}>Dismiss</button>
+              {diagnostic(error)} <button onClick={() => setError("")}>{t("dismiss")}</button>
             </div>
           )}
           <section className="page library" hidden={page !== "projects"}>
             <header className="page-head">
-              <h1>Library</h1>
+              <h1>{t("library")}</h1>
               <details className="add-menu">
-                <summary>+ Add resource{suggestions > 0 && <span> · {suggestions} suggested</span>}</summary>
+                <summary>
+                  {t("addResource")}
+                  {suggestions > 0 && (
+                    <span>
+                      {" "}
+                      · {suggestions}
+                      {" " + t("suggested")}
+                    </span>
+                  )}
+                </summary>
                 <div className="row wrap">
                   <button className="primary" onClick={() => perform(() => addOrigin("folder"))}>
-                    <FolderPlus size={16} /> Add folder
+                    <FolderPlus size={16} />
+                    {" " + t("addFolder")}
                   </button>
-                  <button onClick={() => perform(() => addOrigin("installed_app"))}>Add installed app</button>
-                  <button onClick={() => perform(() => addOrigin("portable"))}>Add executable</button>
+                  <button onClick={() => perform(() => addOrigin("installed_app"))}>{t("addInstalledApp")}</button>
+                  <button onClick={() => perform(() => addOrigin("portable"))}>{t("addExecutable")}</button>
+                  <button onClick={() => perform(addApplications)}>{t("addMultipleApps")}</button>
                   <ImportProjects
                     onSuggestions={setSuggestions}
                     projects={projects}
@@ -1110,15 +1155,32 @@ export function App() {
                 </div>
               </details>
             </header>
+            {batch && (
+              <div className="notice" role="status">
+                <span>
+                  {t("added") + " "}
+                  {batch.added}
+                  {" " + t("skipped") + " "}
+                  {batch.skipped}
+                  {" " + t("errors") + " "}
+                  {batch.failed}
+                </span>
+                <button onClick={() => setBatch(undefined)}>{t("dismiss")}</button>
+              </div>
+            )}
             {pendingCleanup > 0 && (
               <div role="alert" className="notice">
-                {pendingCleanup} credential sets could not be removed. Unlock your credential store.
-                <button onClick={() => perform(retryCleanup)}>Retry cleanup</button>
+                {pendingCleanup}
+                {" " + t("credentialSetsCouldNotBeRemovedUnlock")}
+                <button onClick={() => perform(retryCleanup)}>{t("retryCleanup")}</button>
               </div>
             )}
             {archived.length > 0 && (
               <details className="profile-editor">
-                <summary>Archived · {archived.length}</summary>
+                <summary>
+                  {t("archived") + " "}
+                  {archived.length}
+                </summary>
                 {archived.map((item) => (
                   <div className="row wrap" key={item.id}>
                     {item.name}
@@ -1130,7 +1192,7 @@ export function App() {
                         })
                       }
                     >
-                      Restore
+                      {t("restore")}
                     </button>
                   </div>
                 ))}
@@ -1151,7 +1213,7 @@ export function App() {
                 onFavorite={() =>
                   perform(async () => {
                     const session = (await listSessions()).find((item) => item.id === activeGroup.favorite_session);
-                    if (!session) throw new Error("This group has no available favorite session.");
+                    if (!session) throw new Error(t("thisGroupHasNoAvailableFavoriteSession"));
                     await openWorkSession(session);
                   })
                 }
@@ -1160,9 +1222,7 @@ export function App() {
 
             {visibleProjects.length === 0 && (
               <p className="muted">
-                {projects.length
-                  ? "No projects match the current search or group."
-                  : "Add a project folder to start a local run."}
+                {projects.length ? t("noProjectsMatchTheCurrentSearchOr") : t("addAProjectFolderToStartA")}
               </p>
             )}
             {projects.length > 0 && (
@@ -1170,18 +1230,18 @@ export function App() {
                 <input
                   className="project-search"
                   type="search"
-                  aria-label="Search projects"
-                  placeholder="Search projects…"
+                  aria-label={t("searchProjects")}
+                  placeholder={t("searchProjectsLabel")}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                 />
                 <label>
-                  Show{" "}
+                  {t("show")}{" "}
                   <select value={filter} onChange={(event) => setFilter(event.target.value)}>
-                    <option value="all">All resources</option>
-                    <option value="folder">Projects</option>
-                    <option value="installed_app">Apps</option>
-                    <option value="portable">Executables</option>
+                    <option value="all">{t("allResources")}</option>
+                    <option value="folder">{t("projects")}</option>
+                    <option value="installed_app">{t("apps")}</option>
+                    <option value="portable">{t("executables")}</option>
                   </select>
                 </label>
                 <button
@@ -1191,7 +1251,7 @@ export function App() {
                     setLayout("list");
                   }}
                 >
-                  List
+                  {t("list")}
                 </button>
                 <button
                   aria-pressed={layout === "grid"}
@@ -1200,13 +1260,13 @@ export function App() {
                     setLayout("grid");
                   }}
                 >
-                  Grid
+                  {t("grid")}
                 </button>
                 <details>
-                  <summary>Saved views</summary>
+                  <summary>{t("savedViews")}</summary>
                   <div className="row wrap">
                     <input
-                      aria-label="View name"
+                      aria-label={t("viewName")}
                       value={viewName}
                       onChange={(event) => setViewName(event.target.value)}
                     />
@@ -1221,7 +1281,7 @@ export function App() {
                         setViewName("");
                       }}
                     >
-                      Save view
+                      {t("saveView")}
                     </button>
                   </div>
                   {views.map((view) => (
@@ -1237,7 +1297,7 @@ export function App() {
                         {view.name}
                       </button>
                       <button
-                        aria-label={"Remove view " + view.name}
+                        aria-label={t("removeView") + " " + view.name}
                         onClick={() => storeViews(views.filter((item) => item.name !== view.name))}
                       >
                         ×
@@ -1264,16 +1324,16 @@ export function App() {
                           {project.name}
                           <small className="resource-kind">
                             {project.origin_kind === "folder"
-                              ? "Project folder"
+                              ? t("projectFolder")
                               : project.origin_kind === "portable"
-                                ? "Executable"
-                                : "Installed app"}
+                                ? t("executable")
+                                : t("installedApp")}
                           </small>
                         </span>
                       </button>
                       <button
                         className="icon-only"
-                        aria-label={"Remove " + project.name + " from catalog"}
+                        aria-label={t("remove") + " " + project.name + " " + t("fromCatalog")}
                         onClick={() => perform(() => remove(project))}
                       >
                         <Trash2 size={14} />
@@ -1287,7 +1347,7 @@ export function App() {
                   <div className="page-head">
                     <h2>{selected.name}</h2>
                     <button onClick={() => perform(() => moveProject(selected))}>
-                      {selected.origin_kind === "folder" ? "Locate folder" : "Locate app file"}
+                      {selected.origin_kind === "folder" ? t("locateFolder") : t("locateAppFile")}
                     </button>
                   </div>
                   <p className="mono path">{selected.local_ref}</p>
@@ -1303,22 +1363,24 @@ export function App() {
                           })
                         }
                       >
-                        Open installed app
+                        {t("openInstalledApp")}
                       </button>
                       {launchRequested === selected.id && (
-                        <span role="status">Launch requested on this workstation</span>
+                        <span role="status">{t("launchRequestedOnThisWorkstation")}</span>
                       )}
                     </div>
                   ) : (
                     <div className="row wrap">
                       <select
-                        aria-label="Discovered command"
+                        aria-label={t("discoveredCommand")}
                         value={chosen}
                         onChange={(event) => setChosen(event.target.value)}
                       >
-                        {!commands.length && <option value="">No command selected</option>}
+                        {!commands.length && <option value="">{t("noCommandSelected")}</option>}
                         {commands.map((command) => (
-                          <option key={command.label}>{command.label}</option>
+                          <option key={command.label} value={command.label}>
+                            {diagnostic(command.label)}
+                          </option>
                         ))}
                       </select>
                       <button
@@ -1337,10 +1399,11 @@ export function App() {
                             );
                         }}
                       >
-                        <Play size={15} /> Start
+                        <Play size={15} />
+                        {" " + t("start")}
                       </button>
                       <button disabled={!chosenCommand} onClick={() => perform(saveCurrentAsProfile)}>
-                        Save as profile
+                        {t("saveAsProfile")}
                       </button>
                     </div>
                   )}
@@ -1380,7 +1443,7 @@ export function App() {
                   {selected.origin_kind === "folder" && (
                     <RuntimeDetails key={selected.local_ref} directory={selected.local_ref} />
                   )}
-                  {profiles.length > 0 && <h3>Saved profiles</h3>}
+                  {profiles.length > 0 && <h3>{t("savedProfiles")}</h3>}
                   {profiles.map((profile) => (
                     <div className="row profile" key={profile.id}>
                       <p className="profile-cwd mono path">{profile.dir}</p>
@@ -1405,12 +1468,12 @@ export function App() {
                             checked={skipOptional === profile.id}
                             onChange={(event) => setSkipOptional(event.target.checked ? profile.id : undefined)}
                           />{" "}
-                          Skip optional steps once
+                          {t("skipOptionalStepsOnce")}
                         </label>
                       )}
                       {profile.steps.length > 0 && (
                         <details>
-                          <summary>Preparation plan</summary>
+                          <summary>{t("preparationPlan")}</summary>
                           <ol>
                             {profile.steps.map((step) => (
                               <li key={step.id}>
@@ -1418,8 +1481,13 @@ export function App() {
                                   {step.command} {step.args.join(" ")}
                                 </code>
                                 {" · " +
-                                  step.condition.replace(/_/g, " ") +
-                                  (step.required ? " · Required" : " · Optional")}
+                                  {
+                                    always: t("always"),
+                                    first_run: t("firstSuccessfulRun"),
+                                    file_changed: t("anInputFileChanges"),
+                                    previous_succeeded: t("previousStepSucceeded"),
+                                  }[step.condition] +
+                                  (step.required ? " " + t("required") : " " + t("optional"))}
                               </li>
                             ))}
                           </ol>
@@ -1438,26 +1506,26 @@ export function App() {
                             setPage("recipes");
                           }}
                         >
-                          Runtime requirements
+                          {t("runtimeRequirements")}
                         </button>
                       )}
                       <button
                         onClick={() =>
                           perform(async () => {
                             const path = await save({
-                              title: "Export portable recipe",
+                              title: t("exportPortableRecipe"),
                               defaultPath: "benchport-recipe.json",
-                              filters: [{ name: "Recipe JSON", extensions: ["json"] }],
+                              filters: [{ name: t("recipeJson"), extensions: ["json"] }],
                             });
                             if (path) await exportRecipe(selected.id, profile.id, path);
                           })
                         }
                       >
-                        Export recipe
+                        {t("exportRecipe")}
                       </button>
                       <button
                         className="icon-only"
-                        aria-label={"Delete profile " + profile.name}
+                        aria-label={t("deleteProfile") + " " + profile.name}
                         onClick={() => perform(() => remove(selected, profile))}
                       >
                         <Trash2 size={14} />
@@ -1466,7 +1534,7 @@ export function App() {
                   ))}
                   {groups.length > 0 && (
                     <fieldset className="memberships">
-                      <legend>Groups</legend>
+                      <legend>{t("groups")}</legend>
                       {groups.map((group) => (
                         <label className="row" key={group.id}>
                           <input
@@ -1487,15 +1555,15 @@ export function App() {
           <section className="page workspace" hidden={page !== "workspace"}>
             <header className="page-head">
               <div>
-                <h1>Workspace</h1>
+                <h1>{t("workspace")}</h1>
                 <p className="muted">
                   {focusedSession
-                    ? focusedSession.name + " · " + focusedSession.runs.length + " managed"
-                    : "Local executions"}
+                    ? focusedSession.name + " · " + focusedSession.runs.length + " " + t("managed")
+                    : t("localExecutions")}
                 </p>
               </div>
               {hasSessionOutput && (
-                <div className="row wrap" aria-label="Workspace layout">
+                <div className="row wrap" aria-label={t("workspaceLayout")}>
                   <button
                     aria-pressed={!combined && !showSplit}
                     onClick={() => {
@@ -1503,7 +1571,7 @@ export function App() {
                       setSplit(false);
                     }}
                   >
-                    Tabs
+                    {t("tabs")}
                   </button>
                   {!!companion && wide && (
                     <button
@@ -1513,12 +1581,14 @@ export function App() {
                         setSplit(true);
                       }}
                     >
-                      Split
+                      {t("split")}
                     </button>
                   )}
-                  {runs.some((run) => run.port) && <button onClick={() => setPage("network")}>Share preview</button>}
+                  {runs.some((run) => run.port) && (
+                    <button onClick={() => setPage("network")}>{t("sharePreview")}</button>
+                  )}
                   <button aria-pressed={combined} onClick={() => setCombined(true)}>
-                    Session output
+                    {t("sessionOutput")}
                   </button>
                 </div>
               )}
@@ -1527,13 +1597,13 @@ export function App() {
               <div className="empty" hidden={combined}>
                 <div>
                   <TerminalIcon size={28} />
-                  <p>Start a project to open its terminal.</p>
-                  <button onClick={() => setPage("projects")}>Browse projects</button>
+                  <p>{t("startAProjectToOpenItsTerminal")}</p>
+                  <button onClick={() => setPage("projects")}>{t("browseProjects")}</button>
                 </div>
               </div>
             ) : (
               <>
-                <div className="run-tabs" hidden={combined} aria-label="Execution panels">
+                <div className="run-tabs" hidden={combined} aria-label={t("executionPanels")}>
                   {runs.map((item) => (
                     <button
                       key={item.runId}
@@ -1549,7 +1619,7 @@ export function App() {
                 </div>
                 {!combined && showSplit && otherRuns.length > 1 && (
                   <label className="companion">
-                    Compare with{" "}
+                    {t("compareWith")}{" "}
                     <select value={companion.runId} onChange={(event) => setSecondRun(event.target.value)}>
                       {otherRuns.map((item) => (
                         <option value={item.runId} key={item.runId}>
@@ -1577,10 +1647,10 @@ export function App() {
                           combinedBuffer.current.discarded = true;
                         }}
                         onStop={async () => {
-                          if (confirmRunImpact(item, "Stop")) await stopRun(item.runId);
+                          if (confirmRunImpact(item, t("stop"))) await stopRun(item.runId);
                         }}
                         onRestart={async () => {
-                          if (!confirmRunImpact(item, "Restart")) return;
+                          if (!confirmRunImpact(item, t("restart"))) return;
                           await restartRun(item.runId);
                           updateStatus(item.runId, "running");
                           setWorkResults((previous) =>
@@ -1650,45 +1720,30 @@ export function App() {
             visible={page === "network" && !intro}
             runs={runs.filter((r) => runStates[r.runId] === "running")}
           />
+          {page === "monitor" && !intro && (
+            <Monitor projects={projects} sessions={sessions} groups={groups} membership={membership} runs={runs} />
+          )}
           <RunHistory visible={page === "runs" && !intro} />
 
           <section className="page" hidden={page !== "appearance"}>
             <header className="page-head">
-              <h1>Preferences</h1>
+              <h1>{t("preferences")}</h1>
             </header>
-            <fieldset className="appearance-options">
-              <legend>Desktop</legend>
-              <div className="row wrap">
-                <label>
-                  Open on{" "}
-                  <select value={home} onChange={(e) => setHome(e.target.value as Page)}>
-                    <option value="sessions">Sessions</option>
-                    <option value="projects">Library</option>
-                  </select>
-                </label>
-                <label>
-                  <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} /> Compact
-                  controls
-                </label>
-                <label>
-                  <input type="checkbox" checked={large} onChange={(e) => setLarge(e.target.checked)} /> Larger text
-                </label>
-              </div>
-            </fieldset>
-            <fieldset className="appearance-options">
-              <legend>Privacy on this launch</legend>
+            <Appearance settings={settings} home={home} setHome={setHome} />
+            <fieldset className="appearance-options privacy">
+              <legend>{t("privacyOnThisLaunch")}</legend>
               <label className="row">
                 <input type="checkbox" checked={presentation} onChange={(e) => setPresentation(e.target.checked)} />{" "}
-                Mask path fields and private previews
+                {t("maskPathFieldsAndPrivatePreviews")}
               </label>
-              <p className="muted">Terminal output, logs, errors and system dialogs may still show sensitive text.</p>
+              <p className="muted">{t("terminalOutputLogsErrorsAndSystemDialogs")}</p>
               <label className="row">
                 <input
                   type="checkbox"
                   checked={privateMode}
                   onChange={(e) => perform(() => historySettings(e.target.checked, retain, capture))}
                 />{" "}
-                Do not save output for new runs
+                {t("doNotSaveOutputForNewRuns")}
               </label>
               <label className="row">
                 <input
@@ -1696,10 +1751,10 @@ export function App() {
                   checked={capture}
                   onChange={(e) => perform(() => historySettings(privateMode, retain, e.target.checked))}
                 />{" "}
-                Capture Git and supported tool versions on launch
+                {t("captureGitAndSupportedToolVersionsOn")}
               </label>
               <label>
-                Keep completed runs{" "}
+                {t("keepCompletedRuns")}{" "}
                 <select
                   value={retain}
                   onChange={(e) => perform(() => historySettings(privateMode, Number(e.target.value), capture))}
@@ -1709,64 +1764,28 @@ export function App() {
                   ))}
                 </select>
               </label>
-              <p className="muted">
-                Retention is applied when a run finishes. Version capture runs read-only Git and tool version commands.
-                Terminal output stays visible. Run metadata and previous logs remain in History.
-              </p>
+              <p className="muted">{t("retentionIsAppliedWhenARunFinishes")}</p>
             </fieldset>
-            <fieldset className="appearance-options">
-              <legend>Theme</legend>
-              <div className="row wrap">
-                {(["paper", "carbon", "system"] as const).map((value) => (
-                  <button key={value} aria-pressed={theme === value} onClick={() => setTheme(value)}>
-                    {value[0].toUpperCase() + value.slice(1)}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="appearance-options">
-              <legend>Accent</legend>
-              <div className="row wrap">
-                {(
-                  [
-                    ["default", "Rust / Copper"],
-                    ["cobalt", "Cobalt"],
-                    ["berry", "Berry"],
-                    ["custom", "Custom"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button key={value} aria-pressed={accent === value} onClick={() => setAccent(value)}>
-                    {label}
-                  </button>
-                ))}
-                {accent === "custom" && (
-                  <input
-                    type="color"
-                    aria-label="Custom accent color"
-                    value={customAccent}
-                    onChange={(event) => setCustomAccent(event.target.value)}
-                  />
-                )}
-              </div>
-            </fieldset>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={reduceMotion}
-                onChange={(event) => setReduceMotion(event.target.checked)}
-              />{" "}
-              Reduce motion
-            </label>
+
             <p>
               <button ref={replayButton} onClick={() => setIntro(true)}>
-                Replay ASCII opening
+                {t("replayWelcomeTour")}
               </button>
             </p>
             <p className="mono muted">{version}</p>
           </section>
         </main>
       </div>
-      {intro && <Opening theme={resolvedTheme} reduceMotion={motionDisabled} onClose={dismissIntro} />}
+      {intro && (
+        <Opening
+          reduceMotion={motionDisabled}
+          onClose={dismissIntro}
+          onVisit={(p) => {
+            setPage(p);
+            dismissIntro();
+          }}
+        />
+      )}
     </>
   );
 }

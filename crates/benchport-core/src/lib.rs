@@ -11,6 +11,7 @@ pub mod domain;
 pub mod history;
 pub mod id;
 pub mod metrics;
+pub mod monitor;
 pub mod persistence;
 pub mod planner;
 pub mod preparation;

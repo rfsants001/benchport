@@ -13,5 +13,8 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 portable-pty = "0.9"
 parking_lot = "0.12"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 sysinfo = "0.33"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Storage_FileSystem","Win32_System_Com","Win32_UI_Shell"] }

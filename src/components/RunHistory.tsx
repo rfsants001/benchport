@@ -1,3 +1,4 @@
+import { diagnostic, t, statusLabel, language } from "../i18n";
 import { useEffect, useState } from "react";
 import { attemptOutput, listAttempts, type Attempt } from "../api";
 
@@ -11,7 +12,7 @@ export function RunHistory({ visible }: { visible: boolean }) {
   const filtered = attempts.filter(
     (item) =>
       (!range || item.started_ms >= Date.now() - range * 86400000) &&
-      [item.project, item.profile, item.status, item.session_name ?? ""].some((value) =>
+      [item.project, item.profile, item.status, statusLabel(item.status), item.session_name ?? ""].some((value) =>
         value.toLowerCase().includes(query.toLowerCase().trim()),
       ),
   );
@@ -41,7 +42,7 @@ export function RunHistory({ visible }: { visible: boolean }) {
           setError("");
         }
       } catch (cause) {
-        if (!disposed) setError(String(cause));
+        if (!disposed) setError(diagnostic(cause));
       } finally {
         if (!disposed) timer = window.setTimeout(refresh, 1500);
       }
@@ -62,7 +63,7 @@ export function RunHistory({ visible }: { visible: boolean }) {
         if (!disposed) setOutput(text);
       })
       .catch((cause) => {
-        if (!disposed) setError(String(cause));
+        if (!disposed) setError(diagnostic(cause));
       });
     return () => {
       disposed = true;
@@ -72,30 +73,30 @@ export function RunHistory({ visible }: { visible: boolean }) {
   return (
     <section className="page" hidden={!visible}>
       <header className="page-head">
-        <h1>History</h1>
+        <h1>{t("history")}</h1>
       </header>
       <div className="row wrap">
         <label>
-          Period{" "}
+          {t("period")}{" "}
           <select value={range} onChange={(e) => setRange(Number(e.target.value))}>
-            <option value={0}>All retained runs</option>
-            <option value={1}>24 hours</option>
-            <option value={7}>7 days</option>
-            <option value={30}>30 days</option>
+            <option value={0}>{t("allRetainedRuns")}</option>
+            <option value={1}>{t("24Hours")}</option>
+            <option value={7}>{t("7Days")}</option>
+            <option value={30}>{t("30Days")}</option>
           </select>
         </label>
         <input
           className="project-search"
           type="search"
-          aria-label="Search runs"
-          placeholder="Session, project, profile or status…"
+          aria-label={t("searchRuns")}
+          placeholder={t("sessionProjectProfileOrStatus")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
       {error && (
         <p className="notice" role="alert">
-          {error}
+          {diagnostic(error)}
         </p>
       )}
       <div className="history-layout">
@@ -112,15 +113,15 @@ export function RunHistory({ visible }: { visible: boolean }) {
                     {item.project} · {item.profile}
                   </strong>
                   <br />
-                  <small>{new Date(item.started_ms).toLocaleString()}</small>
+                  <small>{new Date(item.started_ms).toLocaleString(language())}</small>
                 </span>
-                <span className={"state-badge " + item.status}>{item.status}</span>
+                <span className={"state-badge " + item.status}>{statusLabel(item.status)}</span>
               </button>
             </li>
           ))}
         </ul>
         {attempt ? (
-          <article key={attempt.id} className="project-details history-detail" aria-label="Attempt details">
+          <article key={attempt.id} className="project-details history-detail" aria-label={t("attemptDetails")}>
             <h2>
               {attempt.project} · {attempt.profile}
             </h2>
@@ -128,54 +129,54 @@ export function RunHistory({ visible }: { visible: boolean }) {
             <dl className="history-fields">
               {attempt.session_name && (
                 <>
-                  <dt>Launched by</dt>
+                  <dt>{t("launchedBy")}</dt>
                   <dd>{attempt.session_name}</dd>
                 </>
               )}
-              <dt>Command</dt>
+              <dt>{t("command")}</dt>
               <dd className="mono path">{attempt.command}</dd>
-              <dt>Directory</dt>
+              <dt>{t("directory")}</dt>
               <dd className="mono path">{attempt.directory}</dd>
-              <dt>Revision / runtime</dt>
-              <dd>{attempt.source || "Not captured"}</dd>
-              <dt>Elapsed</dt>
+              <dt>{t("revisionRuntime")}</dt>
+              <dd>{attempt.source || t("notCaptured")}</dd>
+              <dt>{t("elapsed")}</dt>
               <dd>{duration(attempt)}</dd>
-              <dt>Result</dt>
+              <dt>{t("result")}</dt>
               <dd>
-                {attempt.status}
-                {attempt.exit_code == null ? "" : " · exit " + attempt.exit_code}
+                {statusLabel(attempt.status)}
+                {attempt.exit_code == null ? "" : " · " + t("exitCode") + " " + attempt.exit_code}
               </dd>
             </dl>
             {baseline && (
               <details className="history-compare">
-                <summary>Compare with last successful run</summary>
-                <p>{new Date(baseline.started_ms).toLocaleString()}</p>
+                <summary>{t("compareWithLastSuccessfulRun")}</summary>
+                <p>{new Date(baseline.started_ms).toLocaleString(language())}</p>
                 <table>
                   <thead>
                     <tr>
-                      <th scope="col">Field</th>
-                      <th scope="col">Previous</th>
-                      <th scope="col">Selected</th>
+                      <th scope="col">{t("field")}</th>
+                      <th scope="col">{t("previous")}</th>
+                      <th scope="col">{t("selected")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
-                      <th scope="row">Elapsed</th>
+                      <th scope="row">{t("elapsed")}</th>
                       <td>{duration(baseline)}</td>
                       <td>{duration(attempt)}</td>
                     </tr>
                     <tr>
-                      <th scope="row">Git / runtime</th>
+                      <th scope="row">{t("gitRuntime")}</th>
                       <td>{baseline.source || "—"}</td>
                       <td>{attempt.source || "—"}</td>
                     </tr>
                     <tr className={baseline.command !== attempt.command ? "changed" : ""}>
-                      <th scope="row">Command</th>
+                      <th scope="row">{t("command")}</th>
                       <td>{baseline.command}</td>
                       <td>{attempt.command}</td>
                     </tr>
                     <tr className={baseline.directory !== attempt.directory ? "changed" : ""}>
-                      <th scope="row">Directory</th>
+                      <th scope="row">{t("directory")}</th>
                       <td>{baseline.directory}</td>
                       <td>{attempt.directory}</td>
                     </tr>
@@ -183,25 +184,25 @@ export function RunHistory({ visible }: { visible: boolean }) {
                 </table>
               </details>
             )}
-            <h3>Recorded output</h3>
-            {attempt.truncated && <p className="muted">Earlier output expired from retention.</p>}
+            <h3>{t("recordedOutput")}</h3>
+            {attempt.truncated && <p className="muted">{t("earlierOutputExpiredFromRetention")}</p>}
             {attempt.private ? (
-              <p>Recording was off for this run.</p>
+              <p>{t("recordingWasOffForThisRun")}</p>
             ) : output !== null ? (
               <pre className="history-output" tabIndex={0}>
                 {output
                   .replace(/\x1b\][^\x07]*?(?:\x07|\x1b\\)/g, "")
                   .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-                  .replace(/\r\n/g, "\n") || "No output."}
+                  .replace(/\r\n/g, "\n") || t("noOutput")}
               </pre>
             ) : (
               <p className="muted">
-                {attempt.status === "running" ? "Output is available in Workspace." : "No recorded output available."}
+                {attempt.status === "running" ? t("outputIsAvailableInWorkspace") : t("noRecordedOutputAvailable")}
               </p>
             )}
           </article>
         ) : (
-          <p className="muted">{attempts.length ? "No matching runs." : "Run a project to build its history."}</p>
+          <p className="muted">{attempts.length ? t("noMatchingRuns") : t("runAProjectToBuildItsHistory")}</p>
         )}
       </div>
     </section>

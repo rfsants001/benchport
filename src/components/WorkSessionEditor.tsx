@@ -1,3 +1,4 @@
+import { diagnostic, t } from "../i18n";
 import { useListMotion } from "../motion";
 import { readIds } from "../preferences";
 import { useDecision } from "./Decision";
@@ -15,26 +16,6 @@ import {
 } from "../api";
 import type { CatalogProfile } from "./SessionsPage";
 
-const categories = [
-  ["design", "Design", "Design file, brief, references"],
-  ["video", "Video editing", "Editing project, media, review"],
-  ["development", "Development", "Editor, run profile, API client"],
-  ["management", "Management", "Task board, documents, meeting"],
-  ["marketing", "Marketing and content", "Calendar, assets, publishing"],
-  ["photography", "Photography", "Catalog, photos, gallery"],
-  ["audio", "Audio and music", "Audio project, samples, references"],
-  ["writing", "Writing", "Manuscript, notes, research"],
-  ["study", "Study", "Course, notes, materials"],
-  ["personal", "Personal organization", "Calendar, budget, documents"],
-  ["other", "Other", ""],
-];
-const types: [SessionKind, string][] = [
-  ["installed_app", "Installed app"],
-  ["file", "File"],
-  ["folder", "Folder"],
-  ["url", "Web link"],
-  ["run_profile", "Run profile"],
-];
 const templates: Record<string, SessionKind[]> = {
   design: ["file", "file", "url"],
   video: ["file", "folder", "url"],
@@ -46,8 +27,11 @@ const templates: Record<string, SessionKind[]> = {
   writing: ["file", "folder", "url"],
   study: ["url", "folder", "file"],
   personal: ["url", "file", "folder"],
+  streaming: ["installed_app", "folder", "url"],
+  research: ["installed_app", "folder", "file"],
+  data: ["file", "folder", "url"],
+  games: ["installed_app", "folder", "run_profile"],
 };
-const filters = [{ name: "Benchport session", extensions: ["json"] }];
 export type ItemResult = {
   runId?: string;
   status: "completed" | "stopped" | "opening" | "dispatched" | "running" | "blocked" | "failed";
@@ -77,6 +61,31 @@ export function WorkSessionEditor({
   onDelete: (session: SavedSession) => void;
   onError: (error: string) => void;
 }) {
+  const categories = [
+    ["design", t("design"), t("designFileBriefReferences")],
+    ["video", t("videoEditing"), t("editingProjectMediaReview")],
+    ["development", t("development"), t("editorRunProfileApiClient")],
+    ["management", t("management"), t("taskBoardDocumentsMeeting")],
+    ["marketing", t("marketingAndContent"), t("calendarAssetsPublishing")],
+    ["photography", t("photography"), t("catalogPhotosGallery")],
+    ["audio", t("audioAndMusic"), t("audioProjectSamplesReferences")],
+    ["writing", t("writing"), t("manuscriptNotesResearch")],
+    ["study", t("study"), t("courseNotesMaterials")],
+    ["personal", t("personalOrganization"), t("calendarBudgetDocuments")],
+    ["streaming", t("liveStreaming"), t("broadcastAppOverlaysDashboard")],
+    ["research", t("research"), t("referenceManagerPapersNotes")],
+    ["data", t("dataAnalysis"), t("notebookDatasetsReport")],
+    ["games", t("gameDevelopment"), t("engineAssetsBuild")],
+    ["other", t("other"), ""],
+  ];
+  const types: [SessionKind, string][] = [
+    ["installed_app", t("installedApp")],
+    ["file", t("file")],
+    ["folder", t("folder")],
+    ["url", t("webLink")],
+    ["run_profile", t("runProfile")],
+  ];
+  const filters = [{ name: t("benchportSession"), extensions: ["json"] }];
   const [draft, setDraft] = useState<Pick<SavedSession, "name" | "category" | "items"> & { id?: string }>();
   const editing = !!draft;
   const sessionMotion = useListMotion<HTMLElement>(".session-card, .session-item-fields");
@@ -101,7 +110,7 @@ export function WorkSessionEditor({
   const blocked = busy || saving;
   function attempt(task: () => Promise<unknown>) {
     onError("");
-    void task().catch((error) => onError(String(error)));
+    void task().catch((error) => onError(diagnostic(error)));
   }
   function patch(id: string, change: Partial<SessionItem>) {
     setDraft(
@@ -119,12 +128,13 @@ export function WorkSessionEditor({
     });
   }
   function target(item: SessionItem) {
-    if (item.kind === "installed_app") return apps.find((app) => app.id === item.value)?.name ?? "Choose installed app";
+    if (item.kind === "installed_app")
+      return apps.find((app) => app.id === item.value)?.name ?? t("chooseInstalledApp");
     if (item.kind === "run_profile") {
       const entry = catalog.find(({ profile }) => profile.id === item.value);
-      return entry ? entry.project.name + " · " + entry.profile.name : "Choose run profile";
+      return entry ? entry.project.name + " · " + entry.profile.name : t("chooseRunProfile");
     }
-    return item.value || "Choose local resource";
+    return item.value || t("chooseLocalResource");
   }
   return (
     <section ref={sessionMotion.container} className="project-details">
@@ -132,7 +142,7 @@ export function WorkSessionEditor({
       {!draft && (
         <>
           <header className="session-section-head">
-            <h2>Saved sessions</h2>
+            <h2>{t("savedSessions")}</h2>
             <div className="row wrap">
               <button
                 ref={create}
@@ -143,7 +153,7 @@ export function WorkSessionEditor({
                   setDraft({ name: "", category: "", items: [] });
                 }}
               >
-                Create session
+                {t("createSession")}
               </button>
               <button
                 disabled={blocked}
@@ -159,7 +169,7 @@ export function WorkSessionEditor({
                     if (relative.length) {
                       const root = await open({
                         directory: true,
-                        title: "Choose base folder to suggest matching paths, or cancel to bind manually",
+                        title: t("chooseBaseFolderToSuggestMatchingPaths"),
                       });
                       if (typeof root === "string")
                         paths = await resolveRoot(
@@ -187,53 +197,60 @@ export function WorkSessionEditor({
                       return item;
                     });
                     setInfo(
-                      "Review suggested matches before saving. " +
+                      t("reviewSuggestedMatchesBeforeSaving") +
+                        " " +
                         items.filter((i) => !i.value).length +
-                        " items need a local resource. No items have been opened.",
+                        " " +
+                        t("itemsNeedALocalResourceNoItems"),
                     );
                     setDraft({ name: imported.name, category: imported.category, items });
                   })
                 }
               >
-                Import session
+                {t("importSession")}
               </button>
             </div>
           </header>
           <div className="session-search row wrap">
             <input
               type="search"
-              placeholder="Find a session…"
-              aria-label="Find a session"
+              placeholder={t("findASession")}
+              aria-label={t("findASessionLabel")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-            <span className="eyebrow">{ordered.length} saved · favorites first</span>
+            <span className="eyebrow">
+              {ordered.length}
+              {" " + t("savedFavoritesFirst")}
+            </span>
           </div>
           {!ordered.length && (
             <div className="empty-routine">
               <span className="pixel-art" aria-hidden="true">
-                [ APP ] ──┬── [ FILE ]<br /> └── [ LINK ]
+                {t("appFile")}
+                <br />
+                {" " + t("link")}
               </span>
-              <h3>{query ? "No matching sessions" : "What are you working on?"}</h3>
-              <p>Create a session for coding, design, video editing or a daily routine.</p>
+              <h3>{query ? t("noMatchingSessions") : t("whatAreYouWorkingOn")}</h3>
+              <p>{t("createASessionForCodingDesignVideo")}</p>
               {!query && (
                 <button
                   disabled={blocked}
                   onClick={() => {
-                    setInfo("Example draft. Choose your own files and review link, or discard the draft.");
+                    setInfo(t("exampleDraftChooseYourOwnFilesAnd"));
                     setDraft({
-                      name: "Edit a video",
+                      name: t("editAVideo"),
                       category: "video",
                       items: templates.video.map((kind, i) => ({
                         id: crypto.randomUUID(),
                         kind,
                         value: "",
-                        label: ["Editing project", "Media folder", "Review link"][i],
+                        label: [t("editingProject"), t("mediaFolder"), t("reviewLink")][i],
                       })),
                     });
                   }}
                 >
-                  Try a video editing example
+                  {t("tryAVideoEditingExample")}
                 </button>
               )}
             </div>
@@ -244,7 +261,7 @@ export function WorkSessionEditor({
                 <button
                   className="favorite"
                   aria-pressed={favorites.includes(session.id)}
-                  aria-label={"Favorite " + session.name}
+                  aria-label={t("favorite") + " " + session.name}
                   onClick={() => {
                     const next = favorites.includes(session.id)
                       ? favorites.filter((id) => id !== session.id)
@@ -257,10 +274,10 @@ export function WorkSessionEditor({
                   {favorites.includes(session.id) ? "★" : "☆"}
                 </button>
                 <strong>{session.name}</strong>
-                {recent.includes(session.id) && <small className="eyebrow">Recent</small>}
+                {recent.includes(session.id) && <small className="eyebrow">{t("recent")}</small>}
                 <span>{categories.find(([id]) => id === session.category)?.[1]}</span>
                 <button className="primary" disabled={blocked || !session.items.length} onClick={() => onOpen(session)}>
-                  Open session
+                  {t("openSession")}
                 </button>
                 <button
                   disabled={blocked}
@@ -269,10 +286,10 @@ export function WorkSessionEditor({
                     setDraft(session);
                   }}
                 >
-                  Edit
+                  {t("edit")}
                 </button>
                 <details className="session-more">
-                  <summary>More</summary>
+                  <summary>{t("more")}</summary>
                   <div className="row wrap">
                     <button
                       disabled={blocked}
@@ -280,7 +297,7 @@ export function WorkSessionEditor({
                         const ids = new Map(session.items.map((item) => [item.id, crypto.randomUUID()]));
                         setInfo("");
                         setDraft({
-                          name: session.name + " copy",
+                          name: session.name + " " + t("copyName"),
                           category: session.category,
                           items: session.items.map((item) => ({
                             ...item,
@@ -290,7 +307,7 @@ export function WorkSessionEditor({
                         });
                       }}
                     >
-                      Duplicate
+                      {t("duplicate")}
                     </button>
                     <button
                       disabled={blocked}
@@ -300,31 +317,31 @@ export function WorkSessionEditor({
                           let includeLinks = false;
                           if (urls.length) {
                             const choice = await ask({
-                              title: "Share web links?",
+                              title: t("shareWebLinks"),
                               sensitive: true,
                               lines: [
-                                "Queries and fragments will be removed. Check that the remaining paths are public.",
+                                t("queriesAndFragmentsWillBeRemovedCheck"),
                                 ...urls.map((i) => i.value.split(/[?#]/)[0]),
                               ],
-                              accept: "Include listed links",
-                              alternate: "Omit links",
+                              accept: t("includeListedLinks"),
+                              alternate: t("omitLinks"),
                             });
                             if (choice === "cancel") return;
                             includeLinks = choice === "accept";
                           }
                           const choice = await ask({
-                            title: "Export " + session.name,
+                            title: t("export") + " " + session.name,
                             lines: [
-                              "Names and item labels are included. Local IDs and absolute paths are removed.",
-                              "Portable hints include application and profile names, and relative paths inside a folder you choose. Review matches after import.",
+                              t("namesAndItemLabelsAreIncludedLocal"),
+                              t("portableHintsIncludeApplicationAndProfileNames"),
                             ],
-                            accept: "Export labels only",
-                            alternate: "Add portable hints",
+                            accept: t("exportLabelsOnly"),
+                            alternate: t("addPortableHints"),
                           });
                           if (choice === "cancel") return;
                           const root =
                             choice === "alternate"
-                              ? await open({ directory: true, title: "Select the base folder for relative paths" })
+                              ? await open({ directory: true, title: t("selectTheBaseFolderForRelativePaths") })
                               : undefined;
                           if (choice === "alternate" && typeof root !== "string") return;
                           const path = await save({ filters, defaultPath: "benchport-session.json" });
@@ -332,16 +349,16 @@ export function WorkSessionEditor({
                         })
                       }
                     >
-                      Export
+                      {t("export")}
                     </button>
                     <button
                       className="danger"
                       disabled={blocked}
                       onClick={() => {
-                        if (window.confirm("Delete saved session “" + session.name + "”?")) onDelete(session);
+                        if (window.confirm(t("deleteSavedSession") + session.name + "”?")) onDelete(session);
                       }}
                     >
-                      Delete
+                      {t("delete")}
                     </button>
                   </div>
                 </details>
@@ -356,29 +373,33 @@ export function WorkSessionEditor({
                           <span className="item-code">
                             {item.waits_for ? "└─ " : ""}[
                             {
-                              { url: "URL", installed_app: "APP", run_profile: "RUN", file: "DOC", folder: "DIR" }[
-                                item.kind
-                              ]
+                              {
+                                url: t("url"),
+                                installed_app: t("app"),
+                                run_profile: t("run"),
+                                file: t("doc"),
+                                folder: t("dir"),
+                              }[item.kind]
                             }
                             ]
                           </span>
                           <strong>{item.label}</strong>
                           <span className="path">{target(item)}</span>
                           <button disabled={blocked} onClick={() => onOpen(session, [item.id])}>
-                            {result?.status === "failed" || result?.status === "blocked" ? "Retry" : "Open item"}
+                            {result?.status === "failed" || result?.status === "blocked" ? t("retry") : t("openItem")}
                           </button>
                         </div>
                         {result && (
                           <small role="status" key={result.status} className={"item-" + result.status}>
                             {
                               {
-                                dispatched: "[→] Request sent",
-                                running: "[▶] Running",
-                                blocked: "[!] Blocked",
-                                failed: "[!] Failed",
-                                opening: "[~] Opening",
-                                stopped: "[■] Stopped",
-                                completed: "[+] Completed",
+                                dispatched: t("requestSent"),
+                                running: t("badge_running"),
+                                blocked: t("blocked"),
+                                failed: t("badge_failed"),
+                                opening: t("openingLabel"),
+                                stopped: t("badge_stopped"),
+                                completed: t("badge_completed"),
                               }[result.status]
                             }
                             {result.detail && " · " + result.detail}
@@ -411,34 +432,41 @@ export function WorkSessionEditor({
           }}
         >
           <h2>
-            {draft.id ? "Edit session" : "New session"} <small className="eyebrow">Draft</small>
+            {draft.id ? t("editSession") : t("newSession")} <small className="eyebrow">{t("draft")}</small>
           </h2>
           <div className="session-form-grid">
             <label>
-              Session name{" "}
+              {t("sessionName")}{" "}
               <input
                 autoFocus
                 required
                 maxLength={120}
-                placeholder="e.g. Launch day"
+                placeholder={t("eGLaunchDay")}
                 value={draft.name}
                 onChange={(event) => setDraft({ ...draft, name: event.target.value })}
               />
             </label>
             <label>
-              Session category{" "}
+              {t("sessionCategory")}{" "}
               <input
                 type="search"
                 list="routine-kinds"
                 required
-                value={draft.category}
-                placeholder="Search templates…"
-                onChange={(e) => setDraft({ ...draft, category: e.target.value.toLowerCase() })}
+                value={categories.find(([id]) => id === draft.category)?.[1] ?? draft.category}
+                placeholder={t("searchTemplates")}
+                onChange={(e) => {
+                  const query = e.target.value.toLowerCase();
+                  setDraft({
+                    ...draft,
+                    category:
+                      categories.find(([id, label]) => id === query || label.toLowerCase() === query)?.[0] ?? query,
+                  });
+                }}
               />
             </label>
             <datalist id="routine-kinds">
               {categories.map(([id, label]) => (
-                <option key={id} value={id}>
+                <option key={id} value={label}>
                   {label}
                 </option>
               ))}
@@ -455,7 +483,7 @@ export function WorkSessionEditor({
                 ))}
               {draft.category && (
                 <button type="button" onClick={() => setDraft({ ...draft, category: "other" })}>
-                  Use other
+                  {t("useOther")}
                 </button>
               )}
             </div>
@@ -469,7 +497,7 @@ export function WorkSessionEditor({
             <div className="session-form-grid">
               <div className="session-item-picker">
                 <label>
-                  Item type{" "}
+                  {t("itemType")}{" "}
                   <select value={kind} onChange={(event) => setKind(event.target.value as SessionKind)}>
                     {types.map(([value, label]) => (
                       <option key={value} value={value}>
@@ -496,12 +524,12 @@ export function WorkSessionEditor({
                     })
                   }
                 >
-                  Add item
+                  {t("addItem")}
                 </button>
               </div>
               {templates[draft.category] && (
                 <div className="session-suggestions row wrap">
-                  <span className="eyebrow">Suggested</span>
+                  <span className="eyebrow">{t("suggestedLabel")}</span>
                   {categories
                     .find(([id]) => id === draft.category)?.[2]
                     .split(", ")
@@ -536,7 +564,7 @@ export function WorkSessionEditor({
             <fieldset className="profile session-form-grid session-item-fields" key={item.id}>
               <legend>{types.find(([value]) => value === item.kind)?.[1]}</legend>
               <label>
-                Item name{" "}
+                {t("itemName")}{" "}
                 <input
                   required
                   value={item.label}
@@ -546,7 +574,7 @@ export function WorkSessionEditor({
               {item.kind === "url" && (
                 <>
                   <label>
-                    Web URL{" "}
+                    {t("webUrl")}{" "}
                     <input
                       type="url"
                       required
@@ -555,12 +583,12 @@ export function WorkSessionEditor({
                     />
                   </label>
                   <label>
-                    Wait for profile{" "}
+                    {t("waitForProfile")}{" "}
                     <select
                       value={item.waits_for ?? ""}
                       onChange={(event) => patch(item.id, { waits_for: event.target.value || null })}
                     >
-                      <option value="">Open immediately</option>
+                      <option value="">{t("openImmediately")}</option>
                       {draft.items
                         .filter((candidate) => candidate.kind === "run_profile")
                         .map((candidate) => (
@@ -574,7 +602,7 @@ export function WorkSessionEditor({
               )}
               {(item.kind === "file" || item.kind === "folder") && (
                 <div className="row wrap">
-                  <span className="path">{item.value || "No local path selected"}</span>
+                  <span className="path">{item.value || t("noLocalPathSelected")}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -584,13 +612,15 @@ export function WorkSessionEditor({
                       })
                     }
                   >
-                    {item.value ? "Locate again" : "Choose " + item.kind}
+                    {item.value
+                      ? t("locateAgain")
+                      : t("choose") + " " + types.find(([value]) => value === item.kind)?.[1]}
                   </button>
                 </div>
               )}
               {(item.kind === "installed_app" || item.kind === "file") && (
                 <label>
-                  Application{" "}
+                  {t("application")}{" "}
                   <select
                     value={(item.kind === "file" ? item.app : item.value) ?? ""}
                     onChange={(event) =>
@@ -600,7 +630,7 @@ export function WorkSessionEditor({
                       )
                     }
                   >
-                    <option value="">{item.kind === "file" ? "System default" : "Choose from Projects"}</option>
+                    <option value="">{item.kind === "file" ? t("systemDefault") : t("chooseFromProjects")}</option>
                     {apps.map((app) => (
                       <option key={app.id} value={app.id}>
                         {app.name}
@@ -621,19 +651,19 @@ export function WorkSessionEditor({
                         item.id,
                         item.kind === "file"
                           ? { app: app.id }
-                          : { value: app.id, label: item.label === "Installed app" ? app.name : item.label },
+                          : { value: app.id, label: item.label === t("installedApp") ? app.name : item.label },
                       );
                     })
                   }
                 >
-                  Choose installed app…
+                  {t("chooseInstalledAppLabel")}
                 </button>
               )}
               {item.kind === "run_profile" && (
                 <label>
-                  Run profile{" "}
+                  {t("runProfile")}{" "}
                   <select value={item.value} onChange={(event) => patch(item.id, { value: event.target.value })}>
-                    <option value="">Choose run profile</option>
+                    <option value="">{t("chooseRunProfile")}</option>
                     {catalog.map(({ project, profile }) => (
                       <option key={profile.id} value={profile.id}>
                         {project.name} · {profile.name}
@@ -644,10 +674,10 @@ export function WorkSessionEditor({
               )}
               <div className="row wrap">
                 <button type="button" disabled={!index} onClick={() => move(index, -1)}>
-                  Move up
+                  {t("moveUp")}
                 </button>
                 <button type="button" disabled={index === draft.items.length - 1} onClick={() => move(index, 1)}>
-                  Move down
+                  {t("moveDown")}
                 </button>
                 <button
                   type="button"
@@ -663,7 +693,7 @@ export function WorkSessionEditor({
                     });
                   }}
                 >
-                  Remove item
+                  {t("removeItem")}
                 </button>
               </div>
             </fieldset>
@@ -673,23 +703,23 @@ export function WorkSessionEditor({
               className="primary"
               disabled={blocked || !categories.some(([id]) => id === draft.category) || !draft.name.trim()}
             >
-              Save session
+              {t("saveSession")}
             </button>
             <button
               type="button"
               disabled={saving}
               onClick={() => {
                 void ask({
-                  title: "Discard this draft?",
-                  lines: ["Cancel to keep editing. Changes have not been saved."],
-                  accept: "Discard",
+                  title: t("discardThisDraft"),
+                  lines: [t("cancelToKeepEditingChangesHaveNot")],
+                  accept: t("discard"),
                   danger: true,
                 }).then((choice) => {
                   if (choice === "accept") setDraft(undefined);
                 });
               }}
             >
-              Cancel
+              {t("cancel")}
             </button>
           </div>
         </form>

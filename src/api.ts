@@ -467,3 +467,11 @@ export const closeRun = (runId: string) => invoke<void>("close_run", { runId });
 export const historyOptions = (privacy: boolean, retain: number, context: boolean) =>
   invoke<void>("history_options", { private: privacy, retain, context });
 export const appVersion = () => invoke<string>("app_version");
+
+export interface ResourceTree {
+  source: string;
+  guest: string | null;
+  roots: number[];
+  readings: { pid: number; cpu: number; bytes: number }[];
+}
+export const monitorSnapshot = () => invoke<ResourceTree[]>("monitor_snapshot");

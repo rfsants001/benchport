@@ -319,13 +319,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .terminal-toolbar button, .terminal-toolbar input { font-size: 11px; }
 .terminal-footer { justify-content: space-between; border-top: 1px solid var(--divider); border-bottom: 0; font-size: 11px; }
 .terminal-note { margin: 4px 8px; font-size: 12px; }
-.opening { position: fixed; inset: 0; background: var(--bg); display: grid; place-items: center; }
-.opening-stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
-.opening-stage img, .opening-stage video { display: block; width: 100%; height: 100%; object-fit: contain; }
-.opening-stage button { position: absolute; }
-.opening-stage button:hover { border-color: var(--accent); }
-.opening-enter { left: 4%; top: 72%; width: 17%; height: 7.7%; }
-.opening-skip { right: 7%; top: 90.5%; width: 16%; height: 6.5%; }
 .combined-output { display: flex; flex-direction: column; flex: 1; min-height: 260px; border: 1px solid var(--divider); background: var(--term-bg); color: var(--term-text); }
 .combined-viewport { flex: 1; min-height: 0; overflow: auto; padding: 8px 0; }
 .combined-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

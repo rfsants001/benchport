@@ -1,3 +1,4 @@
+import { diagnostic, t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -50,6 +51,8 @@ export function TerminalView({ runId, label, interactive, onOutputEvent, onOutpu
     term.open(host);
     const updateTheme = () => {
       const style = getComputedStyle(document.documentElement);
+      term.options.fontFamily = style.getPropertyValue("--mono").trim();
+      term.options.fontSize = document.documentElement.dataset.large === "true" ? 16 : 13;
       term.options.theme = {
         background: style.getPropertyValue("--term-bg").trim(),
         foreground: style.getPropertyValue("--term-text").trim(),
@@ -57,7 +60,10 @@ export function TerminalView({ runId, label, interactive, onOutputEvent, onOutpu
     };
     updateTheme();
     const theme = new MutationObserver(updateTheme);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    theme.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-family", "data-large"],
+    });
 
     const resize = new ResizeObserver(() => {
       if (!host.clientWidth || !host.clientHeight) return;
@@ -66,7 +72,7 @@ export function TerminalView({ runId, label, interactive, onOutputEvent, onOutpu
     });
     resize.observe(host);
     const input = term.onData((data) => {
-      if (inputEnabled.current) void sendInput(runId, data).catch((cause) => setOutputError(String(cause)));
+      if (inputEnabled.current) void sendInput(runId, data).catch((cause) => setOutputError(diagnostic(cause)));
     });
     const syncScroll = () => setFollowing(term.buffer.active.viewportY === term.buffer.active.baseY);
     const scroll = term.onScroll(syncScroll);
@@ -100,7 +106,7 @@ export function TerminalView({ runId, label, interactive, onOutputEvent, onOutpu
           pending.push(...events);
         }
       } catch (cause) {
-        if (!disposed) setOutputError(String(cause));
+        if (!disposed) setOutputError(diagnostic(cause));
       }
       if (disposed) return;
       pending.sort((left, right) => left.seq - right.seq).forEach(write);
@@ -135,16 +141,39 @@ export function TerminalView({ runId, label, interactive, onOutputEvent, onOutpu
 
   return (
     <div className="terminal-chassis">
-      <form className="terminal-toolbar" onSubmit={(event) => { event.preventDefault(); find(query); }}>
-        <strong>Terminal</strong>
-        <input type="search" aria-label={"Find in " + label + " output"} placeholder="Find in output…" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <button disabled={!query}>Find next</button>
+      <form
+        className="terminal-toolbar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          find(query);
+        }}
+      >
+        <strong>{t("terminal")}</strong>
+        <input
+          type="search"
+          aria-label={t("findIn") + " " + label + " " + t("terminalOutput")}
+          placeholder={t("findInOutput")}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <button disabled={!query}>{t("findNext")}</button>
       </form>
-      {(outputError || gap) && <p className="terminal-note" role="status">{outputError || "Earlier output has expired from the scrollback."}</p>}
-      <div className="terminal-host" ref={hostRef} role="group" aria-label={label + " terminal"} />
+      {(outputError || gap) && (
+        <p className="terminal-note" role="status">
+          {outputError || t("earlierOutputHasExpiredFromTheScrollback")}
+        </p>
+      )}
+      <div className="terminal-host" ref={hostRef} role="group" aria-label={label + " " + t("terminal")} />
       <div className="terminal-toolbar terminal-footer">
-        <span>{match === false ? "No match" : following ? "Following output" : "Scroll paused"}</span>
-        <button onClick={() => { terminalRef.current?.scrollToBottom(); setMatch(undefined); }}>↓ Jump to latest</button>
+        <span>{match === false ? t("noMatch") : following ? t("followingOutput") : t("scrollPaused")}</span>
+        <button
+          onClick={() => {
+            terminalRef.current?.scrollToBottom();
+            setMatch(undefined);
+          }}
+        >
+          {t("jumpToLatest")}
+        </button>
       </div>
     </div>
   );

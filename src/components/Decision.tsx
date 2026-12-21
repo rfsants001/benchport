@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useRef, useState } from "react";
 
 interface Question {
@@ -42,14 +43,15 @@ export function useDecision() {
       <h2 id="question-title">{current.title}</h2>
       {masked ? (
         <p>
-          Presentation mode is on. <button onClick={() => setMasked(false)}>Reveal details for review</button>
+          {t("presentationModeIsOn") + " "}
+          <button onClick={() => setMasked(false)}>{t("revealDetailsForReview")}</button>
         </p>
       ) : (
         current.lines.map((line, index) => <p key={index}>{line}</p>)
       )}
       <div className="row wrap import-actions">
         <button autoFocus onClick={() => finish("cancel")}>
-          Cancel
+          {t("cancel")}
         </button>
         {!masked && current.alternate && (
           <button className="primary" onClick={() => finish("alternate")}>

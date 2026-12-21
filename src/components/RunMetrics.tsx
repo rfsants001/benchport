@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { Sample } from "../api";
 
 export const SAMPLE_COUNT = 36;
@@ -10,12 +11,14 @@ function Plot({
   values,
   max,
   live,
+  paused,
 }: {
   label: string;
   unit: string;
   values: (number | null | undefined)[];
   max: number;
   live: boolean;
+  paused?: boolean;
 }) {
   const current = live ? values[values.length - 1] : null;
   const value = current == null ? "—" : current.toFixed(unit === "%" ? 1 : 0) + (unit === "%" ? "%" : " " + unit);
@@ -24,7 +27,7 @@ function Plot({
     <div className={"run-plot " + label.toLowerCase()}>
       <div className="run-plot-heading">
         <span>{label}</span>
-        <small title="Scale ceiling">
+        <small title={t("scaleCeiling")}>
           ↑ {max} {unit}
         </small>
         <strong>{value}</strong>
@@ -45,21 +48,29 @@ function Plot({
         })}
       </div>
       <div className="run-plot-axis">
-        <span>−35 s</span>
+        <span>{t("35S")}</span>
         <span>
-          Peak{" "}
+          {t("peak")}{" "}
           {values.some((v) => v != null)
             ? Math.max(...values.map((v) => v ?? 0)).toFixed(unit === "%" ? 1 : 0) + " " + unit
             : "—"}
-          {gaps ? " / " + gaps + " gaps" : ""}
+          {gaps ? " / " + gaps + " " + t("gapCount") : ""}
         </span>
-        <span>{live ? "Now" : "Last"}</span>
+        <span>{live && !paused ? t("now") : t("last")}</span>
       </div>
     </div>
   );
 }
 
-export function RunMetrics({ samples, live }: { samples: { at: number; value: Sample | null }[]; live: boolean }) {
+export function RunMetrics({
+  samples,
+  live,
+  paused,
+}: {
+  paused?: boolean;
+  samples: { at: number; value: Sample | null }[];
+  live: boolean;
+}) {
   const end = samples[samples.length - 1]?.at;
   const slots: (Sample | null | undefined)[] = Array(SAMPLE_COUNT).fill(undefined);
   if (end) {
@@ -75,9 +86,9 @@ export function RunMetrics({ samples, live }: { samples: { at: number; value: Sa
   const cpuMax = Math.max(100, Math.ceil(Math.max(0, ...cpu.map((value) => value ?? 0)) / 100) * 100);
   const ramMax = 2 ** Math.ceil(Math.log2(Math.max(64, ...ram.map((value) => value ?? 0))));
   return (
-    <section className="run-metrics mono" aria-label="Process tree metrics">
-      <Plot label="CPU" unit="%" values={cpu} max={cpuMax} live={live} />
-      <Plot label="RAM" unit="MiB" values={ram} max={ramMax} live={live} />
+    <section className="run-metrics mono" aria-label={t("processTreeMetrics")}>
+      <Plot label={t("cpu")} unit="%" values={cpu} max={cpuMax} live={live} paused={paused} />
+      <Plot label={t("ram")} unit="MiB" values={ram} max={ramMax} live={live} paused={paused} />
     </section>
   );
 }

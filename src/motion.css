@@ -12,10 +12,7 @@
 .opening-stage {
   animation: bp-reveal 260ms ease-out;
 }
-.opening-stage button {
-  animation: var(--panel-in);
-  animation-delay: 90ms;
-}
+
 .brand .mark .lit {
   animation: bp-pixel 245ms steps(4) backwards;
 }

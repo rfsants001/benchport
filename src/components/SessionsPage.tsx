@@ -1,3 +1,4 @@
+import { diagnostic, t } from "../i18n";
 import { useEffect, useState } from "react";
 import {
   deleteSession,
@@ -54,7 +55,7 @@ export function SessionsPage({
 
   function attempt(work: () => Promise<unknown>) {
     setError("");
-    void work().catch((cause) => setError(String(cause)));
+    void work().catch((cause) => setError(diagnostic(cause)));
   }
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export function SessionsPage({
         setLinks(dependencies);
       })
       .catch((cause) => {
-        if (active) setError(String(cause));
+        if (active) setError(diagnostic(cause));
       });
     return () => {
       active = false;
@@ -77,7 +78,7 @@ export function SessionsPage({
 
   function profileLabel(id: string) {
     const entry = catalog.find(({ profile }) => profile.id === id);
-    return entry ? entry.project.name + " · " + entry.profile.name : "Missing profile";
+    return entry ? entry.project.name + " · " + entry.profile.name : t("missingProfile");
   }
 
   function toggle(items: string[], id: string, checked: boolean) {
@@ -87,21 +88,21 @@ export function SessionsPage({
   return (
     <section className="page sessions-page" hidden={!visible}>
       <header className="page-head">
-        <h1>Sessions</h1>
+        <h1>{t("sessions")}</h1>
       </header>
       {error && (
         <p role="alert" className="notice">
-          {error}
+          {diagnostic(error)}
         </p>
       )}
       {sessions.length > 0 && (
         <section className="project-details">
-          <h2>Active sessions</h2>
+          <h2>{t("activeSessions")}</h2>
           {sessions.map((session) => (
             <div className="row wrap profile" key={session.id}>
               <strong>{session.name}</strong>
               <button disabled={busy} onClick={() => onStop(session)}>
-                Stop session
+                {t("stopSession")}
               </button>
             </div>
           ))}
@@ -130,9 +131,9 @@ export function SessionsPage({
       />
       {catalog.length > 0 && (
         <details className="project-details session-dependencies">
-          <summary>Run profile dependencies</summary>
+          <summary>{t("runProfileDependencies")}</summary>
           <label>
-            Start profile
+            {t("startProfile")}
             <select
               value={consumer}
               onChange={(event) => {
@@ -141,7 +142,7 @@ export function SessionsPage({
                 setProviders(links.filter((link) => link.consumer_profile === id).map((link) => link.provider_profile));
               }}
             >
-              <option value="">Choose consumer profile</option>
+              <option value="">{t("chooseConsumerProfile")}</option>
               {catalog.map(({ profile }) => (
                 <option key={profile.id} value={profile.id}>
                   {profileLabel(profile.id)}
@@ -151,7 +152,7 @@ export function SessionsPage({
           </label>
           {consumer && (
             <fieldset className="memberships">
-              <legend>Wait for</legend>
+              <legend>{t("waitFor")}</legend>
               {catalog
                 .filter(({ profile }) => profile.id !== consumer)
                 .map(({ profile }) => (
@@ -175,7 +176,7 @@ export function SessionsPage({
               })
             }
           >
-            Save dependencies
+            {t("saveDependencies")}
           </button>
         </details>
       )}

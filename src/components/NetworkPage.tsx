@@ -1,3 +1,4 @@
+import { diagnostic, t, language, statusLabel } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import {
   changeVpn,
@@ -10,12 +11,6 @@ import {
   type VpnStatus,
 } from "../api";
 
-const providers: [Provider, string][] = [
-  ["netbird", "NetBird"],
-  ["zerotier", "ZeroTier"],
-  ["headscale", "Headscale / Tailscale client"],
-];
-
 export function NetworkPage({
   visible,
   runs,
@@ -25,10 +20,17 @@ export function NetworkPage({
   visible: boolean;
   runs: { runId: string; projectName: string; label: string; port?: number }[];
 }) {
+  const providers: [Provider, string][] = [
+    ["netbird", "NetBird"],
+    ["zerotier", "ZeroTier"],
+    ["headscale", t("headscaleTailscaleClient")],
+  ];
+
   const [provider, setProvider] = useState<Provider>("netbird");
   const [target, setTarget] = useState("");
   const [snapshot, setSnapshot] = useState<VpnStatus | null>(null);
   const [pending, setPending] = useState(false);
+  const [statusError, setStatusError] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [network, setNetwork] = useState("");
@@ -61,7 +63,7 @@ export function NetworkPage({
         if (disposed || id !== grantRevision.current) return;
         setGrants(items);
         setStale(false);
-        setSynced(new Date().toLocaleTimeString());
+        setSynced(new Date().toLocaleTimeString(language()));
       } catch {
         if (!disposed && id === grantRevision.current) setStale(true);
       } finally {
@@ -82,7 +84,7 @@ export function NetworkPage({
       grantRevision.current++;
       setGrants((items) => items.filter((item) => item.id !== id));
     } catch (cause) {
-      setError("Revocation not confirmed. " + String(cause));
+      setError(t("revocationNotConfirmed") + " " + diagnostic(cause));
       setStale(true);
     } finally {
       setRevoking(undefined);
@@ -90,7 +92,7 @@ export function NetworkPage({
   }
 
   async function share() {
-    if (sharing) return;
+    if (sharing || !canShare) return;
     setSharing(true);
     setError("");
     try {
@@ -106,7 +108,7 @@ export function NetworkPage({
       grantRevision.current++;
       setGrants((items) => [...items.filter((item) => item.id !== grant.id), grant]);
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setSharing(false);
     }
@@ -119,9 +121,15 @@ export function NetworkPage({
     async function refresh() {
       try {
         const status = await vpnStatus(provider);
-        if (!disposed) setSnapshot(status);
+        if (!disposed) {
+          setSnapshot(status);
+          setStatusError(status ? "" : "unknown");
+        }
       } catch (cause) {
-        if (!disposed) setError(String(cause));
+        if (!disposed) {
+          setSnapshot(null);
+          setStatusError(diagnostic(cause));
+        }
       } finally {
         if (!disposed) timer = window.setTimeout(refresh, 12000);
       }
@@ -134,61 +142,74 @@ export function NetworkPage({
   }, [provider, visible, pending, revision]);
 
   async function change(connect: boolean) {
-    if (
-      !connect &&
-      !window.confirm("Disconnect this VPN connection? Other applications using it may lose connectivity.")
-    )
-      return;
+    if (!connect && !window.confirm(t("disconnectThisVpnConnectionOtherApplicationsUsing"))) return;
     setPending(true);
     setError("");
     try {
       await changeVpn(provider, connect, target.trim());
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setPending(false);
     }
   }
 
   const available = snapshot?.availability === "Client available";
+  const canShare =
+    available &&
+    !pending &&
+    !!network &&
+    !!host &&
+    !!peer &&
+    host !== peer &&
+    activeNetwork?.addresses.some((a) => stripPrefix(a) === host) &&
+    availablePeers.some((p) => p.address === peer) &&
+    candidates.some((r) => r.runId === front) &&
+    (!api || (api !== front && candidates.some((r) => r.runId === api))) &&
+    Number.isInteger(duration) &&
+    duration >= 1 &&
+    duration <= 120;
   return (
     <section className="page" hidden={!visible}>
       <header className="page-head">
-        <h1>Network</h1>
+        <h1>{t("network")}</h1>
       </header>
       <section className="project-details grants">
-        <h2>Shared access</h2>
+        <h2>{t("sharedAccess")}</h2>
         {stale ? (
           <p role="alert" className="notice">
-            [!] Could not refresh. Access may still be active. Last sync · {synced || "unknown"}
+            {t("couldNotRefreshAccessMayStillBe") + " "}
+            {synced || t("unknown")}
           </p>
         ) : (
           <p className="muted">
-            {synced ? (grants.length ? "Last sync · " : "No active grants · ") + synced : "Checking access…"}
+            {synced ? (grants.length ? t("lastSync") + " " : t("noActiveGrants") + " ") + synced : t("checkingAccess")}
           </p>
         )}
         {grants.map((grant) => (
           <article className="project-details" key={grant.id}>
-            <h3>Active grant</h3>
+            <h3>{t("activeGrant")}</h3>
             <p>
-              {grant.peer} · Expires {new Date(grant.expires_ms).toLocaleTimeString()}
+              {grant.peer}
+              {" " + t("expires") + " "}
+              {new Date(grant.expires_ms).toLocaleTimeString(language())}
             </p>
             {presenting ? (
-              <p>Private preview hidden while presenting.</p>
+              <p>{t("privatePreviewHiddenWhilePresenting")}</p>
             ) : (
               <details>
-                <summary>Reveal private link and QR</summary>
+                <summary>{t("revealPrivateLinkAndQr")}</summary>
                 <img
                   width="180"
                   height="180"
-                  alt="QR code for this private preview"
+                  alt={t("qrCodeForThisPrivatePreview")}
                   src={"data:image/svg+xml," + encodeURIComponent(grant.qr_svg)}
                 />
                 <p>
                   <input
                     value={grant.url}
                     readOnly
-                    aria-label="Private preview link"
+                    aria-label={t("privatePreviewLink")}
                     className="project-search"
                     onFocus={(event) => event.target.select()}
                   />
@@ -198,23 +219,23 @@ export function NetworkPage({
                     onClick={() =>
                       void navigator.clipboard
                         .writeText(grant.url)
-                        .catch(() => setError("Select the link and copy it manually."))
+                        .catch(() => setError(t("selectTheLinkAndCopyItManually")))
                     }
                   >
-                    Copy private link
+                    {t("copyPrivateLink")}
                   </button>
                 </div>
               </details>
             )}
             <button aria-busy={revoking === grant.id} disabled={!!revoking} onClick={() => void revoke(grant.id)}>
-              {revoking === grant.id ? "Revoking…" : "Revoke access"}
+              {revoking === grant.id ? t("revoking") : t("revokeAccess")}
             </button>
           </article>
         ))}
       </section>
       <div className="row wrap">
         <label className="row">
-          Provider{" "}
+          {t("provider")}{" "}
           <select
             disabled={pending}
             value={provider}
@@ -223,6 +244,7 @@ export function NetworkPage({
               setTarget("");
               setSnapshot(null);
               setError("");
+              setStatusError("");
               setNetwork("");
               setHost("");
               setPeer("");
@@ -236,25 +258,34 @@ export function NetworkPage({
           </select>
         </label>
         <button disabled={pending} onClick={() => setRevision((value) => value + 1)}>
-          Refresh
+          {t("refresh")}
         </button>
       </div>
-      <p role="status" data-working={pending || (!snapshot && !error) || undefined}>
+      <p role="status" data-working={pending || (!snapshot && !statusError) || undefined}>
         {pending
-          ? "Waiting for VPN client…"
-          : (snapshot?.availability ?? (error ? "Client status unknown" : "Checking client…"))}
+          ? t("waitingForVpnClient")
+          : snapshot
+            ? statusLabel(snapshot.availability)
+            : statusError
+              ? t("clientStatusUnknown")
+              : t("checkingClient")}
       </p>
+      {statusError && statusError !== "unknown" && (
+        <p className="notice" role="alert">
+          {statusError}
+        </p>
+      )}
       {error && (
         <p className="notice" role="alert">
-          {error}
+          {diagnostic(error)}
         </p>
       )}
       <section className="project-details">
-        <h2>This workstation</h2>
-        <p>{snapshot?.host_status ?? "Connection unknown"}</p>
+        <h2>{t("thisWorkstation")}</h2>
+        <p>{snapshot?.host_status ? statusLabel(snapshot.host_status) : t("connectionUnknown")}</p>
         {provider !== "netbird" && (
           <label className="row wrap">
-            {provider === "zerotier" ? "Network ID" : "Headscale server (optional)"}
+            {provider === "zerotier" ? t("networkId") : t("headscaleServerOptional")}
             <input value={target} disabled={pending} onChange={(event) => setTarget(event.target.value)} />
           </label>
         )}
@@ -263,20 +294,20 @@ export function NetworkPage({
             disabled={!available || pending || (provider === "zerotier" && !target.trim())}
             onClick={() => void change(true)}
           >
-            {provider === "zerotier" ? "Join network" : "Connect"}
+            {provider === "zerotier" ? t("joinNetwork") : t("connect")}
           </button>
           <button
             disabled={!available || pending || (provider === "zerotier" && !target.trim())}
             onClick={() => void change(false)}
           >
-            {provider === "zerotier" ? "Leave network" : "Disconnect"}
+            {provider === "zerotier" ? t("leaveNetwork") : t("disconnect")}
           </button>
         </div>
         {!!snapshot?.networks.length && (
           <ul>
             {snapshot.networks.map((item) => (
               <li key={item.id}>
-                <strong>{item.name || item.id}</strong> · {item.status || "Unknown"}
+                <strong>{item.name || item.id}</strong> · {statusLabel(item.status || "unknown")}
                 {item.addresses.length > 0 && " · " + item.addresses.join(", ")}
               </li>
             ))}
@@ -284,39 +315,40 @@ export function NetworkPage({
         )}
       </section>
       <section className="project-details">
-        <h2>Observed peers</h2>
+        <h2>{t("observedPeers")}</h2>
         {!!snapshot?.peers.length ? (
           <ul>
             {snapshot.peers.map((item) => (
               <li key={item.id}>
                 <strong>{item.name || item.id}</strong> ·{" "}
-                {item.online === true ? "Online" : item.online === false ? "Offline" : "Unknown"}
+                {item.online === true ? t("online") : item.online === false ? t("offline") : t("unknown")}
                 {item.addresses.length > 0 && " · " + item.addresses.join(", ")}
-                {item.last_seen && " · Last seen " + item.last_seen}
+                {item.last_seen && " " + t("lastSeen") + " " + item.last_seen}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="muted">No peer information available.</p>
+          <p className="muted">{t("noPeerInformationAvailable")}</p>
         )}
       </section>
       <section className="project-details">
-        <h2>Private previews</h2>
+        <h2>{t("privatePreviews")}</h2>
         {candidates.length === 0 ? (
-          <p>Start a web profile with a configured readiness check to share it.</p>
+          <p>{t("startAWebProfileWithAConfigured")}</p>
         ) : (
           <>
             <div className="profile-fields">
               <label>
-                Network{" "}
+                {t("network")}{" "}
                 <select
                   value={network}
                   onChange={(event) => {
                     setNetwork(event.target.value);
+                    setPeer("");
                     setHost("");
                   }}
                 >
-                  <option value="">Choose VPN network</option>
+                  <option value="">{t("chooseVpnNetwork")}</option>
                   {(snapshot?.networks ?? []).map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name || item.id}
@@ -325,9 +357,9 @@ export function NetworkPage({
                 </select>
               </label>
               <label>
-                Host address{" "}
+                {t("hostAddress")}{" "}
                 <select value={host} onChange={(event) => setHost(event.target.value)}>
-                  <option value="">Choose host address</option>
+                  <option value="">{t("chooseHostAddress")}</option>
                   {(activeNetwork?.addresses ?? []).map((address) => (
                     <option key={address} value={stripPrefix(address)}>
                       {address}
@@ -336,9 +368,9 @@ export function NetworkPage({
                 </select>
               </label>
               <label>
-                Authorized peer{" "}
+                {t("authorizedPeer")}{" "}
                 <select value={peer} onChange={(event) => setPeer(event.target.value)}>
-                  <option value="">Choose observed peer</option>
+                  <option value="">{t("chooseObservedPeer")}</option>
                   {availablePeers.map((peer) => (
                     <option key={peer.address} value={peer.address}>
                       {peer.name} · {peer.address}
@@ -347,7 +379,7 @@ export function NetworkPage({
                 </select>
               </label>
               <label>
-                Frontend{" "}
+                {t("frontend")}{" "}
                 <select
                   value={front}
                   onChange={(event) => {
@@ -355,7 +387,7 @@ export function NetworkPage({
                     if (api === event.target.value) setApi("");
                   }}
                 >
-                  <option value="">Choose local run</option>
+                  <option value="">{t("chooseLocalRun")}</option>
                   {candidates.map((run) => (
                     <option key={run.runId} value={run.runId}>
                       {run.projectName} · :{run.port}
@@ -364,9 +396,10 @@ export function NetworkPage({
                 </select>
               </label>
               <label>
-                API route (<code>/api</code>){" "}
+                {t("apiRoute")}
+                <code>/api</code>){" "}
                 <select value={api} onChange={(event) => setApi(event.target.value)}>
-                  <option value="">Use frontend process</option>
+                  <option value="">{t("useFrontendProcess")}</option>
                   {candidates
                     .filter((run) => run.runId !== front)
                     .map((run) => (
@@ -377,7 +410,7 @@ export function NetworkPage({
                 </select>
               </label>
               <label>
-                Expires in minutes{" "}
+                {t("expiresInMinutes")}{" "}
                 <input
                   type="number"
                   min="1"
@@ -390,10 +423,10 @@ export function NetworkPage({
             <button
               className="primary"
               aria-busy={sharing}
-              disabled={sharing || !network || !host || !peer || !front || duration < 1 || duration > 120}
+              disabled={sharing || !canShare}
               onClick={() => void share()}
             >
-              Create private link
+              {t("createPrivateLink")}
             </button>
           </>
         )}

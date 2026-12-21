@@ -1,16 +1,21 @@
+import { diagnostic, t } from "../i18n";
 import { useEffect, useState } from "react";
 import { listSessions, type Project, type SavedSession } from "../api";
 import { readIds } from "../preferences";
 
-export const pages = {
-  sessions: ["Sessions", "f882baba82fe107c"],
-  projects: ["Library", "0078607e4242427e"],
-  workspace: ["Workspace", "ff8191a9918181ff"],
-  runs: ["History", "1c22494945221c00"],
-  recipes: ["Recipes", "7c465e425a425a7e"],
-  network: ["Network", "183c18187e4242e7"],
-  appearance: ["Preferences", "106c44fe92446c10"],
-};
+export function pageLabels() {
+  return {
+    sessions: [t("sessions"), "f882baba82fe107c"],
+    projects: [t("library"), "0078607e4242427e"],
+    workspace: [t("workspace"), "ff8191a9918181ff"],
+    monitor: [t("monitor"), "007e424a5a427e18"],
+    runs: [t("history"), "1c22494945221c00"],
+    recipes: [t("recipes"), "7c465e425a425a7e"],
+    network: [t("network"), "183c18187e4242e7"],
+    appearance: [t("preferences"), "106c44fe92446c10"],
+  };
+}
+const pages = pageLabels();
 export type Page = keyof typeof pages;
 export const routes = Object.keys(pages) as Page[];
 export function Icon({ page }: { page: Page }) {
@@ -53,7 +58,7 @@ export function Palette({
   useEffect(() => {
     void listSessions()
       .then(setSessions)
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(diagnostic(e)));
   }, []);
   const favorites = readIds("favorites");
   const actions = [
@@ -62,13 +67,15 @@ export function Palette({
       .sort((a, b) => Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)))
       .map((s) => ({
         label: s.name,
-        kind: favorites.includes(s.id) ? "★ SESSION" : "SESSION",
+        kind: favorites.includes(s.id) ? t("session") : t("sessionLabel"),
         go: () => onOpen(s),
       })),
-    ...projects.filter(() => !favoritesOnly).map((p) => ({ label: p.name, kind: "LIBRARY", go: () => onProject(p) })),
+    ...projects
+      .filter(() => !favoritesOnly)
+      .map((p) => ({ label: p.name, kind: t("libraryLabel"), go: () => onProject(p) })),
     ...routes
       .filter((p) => !favoritesOnly || p === "sessions")
-      .map((p) => ({ label: pages[p][0], kind: "GO TO", go: () => onPage(p) })),
+      .map((p) => ({ label: pageLabels()[p][0], kind: t("goTo"), go: () => onPage(p) })),
   ].filter((a) => (a.label + " " + a.kind).toLowerCase().includes(query.toLowerCase().trim()));
   function choose(action: (typeof actions)[number]) {
     close();
@@ -84,23 +91,23 @@ export function Palette({
         }
       }}
       onCancel={close}
-      aria-label="Quick switch"
+      aria-label={t("quickSwitch")}
     >
       <div className="row wrap">
-        <h2>{favoritesOnly ? "Favorite sessions" : "Quick switch"}</h2>
-        <button onClick={close}>Esc</button>
+        <h2>{favoritesOnly ? t("favoriteSessions") : t("quickSwitch")}</h2>
+        <button onClick={close}>{t("esc")}</button>
       </div>
       <input
         type="search"
-        placeholder="Find a session, project or screen…"
+        placeholder={t("findASessionProjectOrScreen")}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && actions[0]) choose(actions[0]);
         }}
       />
-      {error && <p role="alert">{error}</p>}
-      {!actions.length && <p>No results</p>}
+      {error && <p role="alert">{diagnostic(error)}</p>}
+      {!actions.length && <p>{t("noResults")}</p>}
       {actions.map((action, i) => (
         <button className="palette-entry" key={i} onClick={() => choose(action)}>
           <span className="eyebrow">{action.kind}</span>

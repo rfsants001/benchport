@@ -53,6 +53,7 @@ struct AppState {
     preparing: Arc<Mutex<HashMap<Id, Arc<AtomicBool>>>>,
     confirming_quit: AtomicBool,
     tray_available: bool,
+    portuguese: AtomicBool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -561,6 +562,20 @@ async fn sample_run(
     tauri::async_runtime::spawn_blocking(move || supervisor.sample(&Id::from_string(run_id)))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn monitor_snapshot(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<benchport_core::monitor::Tree>, String> {
+    let owner = Arc::clone(&state.supervisor);
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let projects = store.list_projects().map_err(|e| e.to_string())?;
+        Ok(owner.monitor(&projects))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// List registered projects (P01/P20 — the catalog persists across restarts).
@@ -1245,14 +1260,34 @@ async fn apply_recipe_runtime(
     .map_err(|error| error.to_string())?
 }
 
+const RECIPE_LIMIT: usize = 256 * 1024;
+
+fn validate_recipe_size(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > RECIPE_LIMIT {
+        return Err("Select a recipe JSON file under 256 KiB.".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn exported_and_imported_recipes_share_a_size_limit() {
+    assert!(validate_recipe_size(&vec![0; RECIPE_LIMIT]).is_ok());
+    assert!(validate_recipe_size(&vec![0; RECIPE_LIMIT + 1]).is_err());
+}
+
 #[tauri::command]
 fn inspect_recipe(path: String) -> Result<Recipe, String> {
     let path = Path::new(&path);
-    let meta = path.metadata().map_err(|error| error.to_string())?;
-    if !meta.is_file() || meta.len() > 256 * 1024 {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if !path.is_file() {
         return Err("Select a recipe JSON file under 256 KiB.".into());
     }
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    file.take(RECIPE_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    validate_recipe_size(&bytes)?;
     let recipe: Recipe = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     recipe.validate()?;
     Ok(recipe)
@@ -1430,12 +1465,14 @@ fn export_recipe(
     }
     recipe.validate()?;
     let bytes = serde_json::to_vec_pretty(&recipe).map_err(|error| error.to_string())?;
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    std::io::Write::write_all(&mut file, &bytes).map_err(|error| error.to_string())
+    validate_recipe_size(&bytes)?;
+    let path = Path::new(&path);
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("Choose a file location.")?)
+        .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+    file.persist_noclobber(path)
+        .map(|_| ())
+        .map_err(|e| e.error.to_string())
 }
 
 fn address_matches(input: &str, expected: std::net::IpAddr) -> bool {
@@ -1554,12 +1591,62 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+type TrayLabels = [tauri::menu::MenuItem<tauri::Wry>; 3];
+
+fn labels(portuguese: bool) -> &'static BTreeMap<String, String> {
+    use std::sync::LazyLock;
+    static EN: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../src/locales/en.json"))
+            .expect("bundled English catalog")
+    });
+    static PT: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../src/locales/pt-BR.json"))
+            .expect("bundled Portuguese catalog")
+    });
+    if portuguese {
+        &PT
+    } else {
+        &EN
+    }
+}
+
+#[tauri::command]
+fn set_language(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    language: String,
+) -> Result<(), String> {
+    let pt = language == "pt-BR";
+    state.portuguese.store(pt, Ordering::Relaxed);
+    if let Some(items) = app.try_state::<TrayLabels>() {
+        for (item, key) in items
+            .iter()
+            .zip(["openTray", "favoriteSessions", "quitBenchport"])
+        {
+            item.set_text(&labels(pt)[key]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::TrayIconBuilder;
-    let show = MenuItem::with_id(app, "show", "Open Benchport", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Benchport", true, None::<&str>)?;
-    let favorites = MenuItem::with_id(app, "favorites", "Favorite sessions", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", &labels(false)["openTray"], true, None::<&str>)?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        &labels(false)["quitBenchport"],
+        true,
+        None::<&str>,
+    )?;
+    let favorites = MenuItem::with_id(
+        app,
+        "favorites",
+        &labels(false)["favoriteSessions"],
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show, &favorites, &quit])?;
     let mut tray = TrayIconBuilder::with_id("benchport")
         .menu(&menu)
@@ -1577,6 +1664,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         _ => (),
     })
     .build(app)?;
+    app.manage([show, favorites, quit]);
     Ok(())
 }
 
@@ -1614,6 +1702,7 @@ fn request_quit(app: tauri::AppHandle) {
     if state.confirming_quit.swap(true, Ordering::AcqRel) {
         return;
     }
+    let strings = labels(state.portuguese.load(Ordering::Relaxed));
     let active = state.supervisor.active_ids();
     if active.is_empty() {
         quit(&app);
@@ -1626,21 +1715,18 @@ fn request_quit(app: tauri::AppHandle) {
             tracked
                 .get(id)
                 .map(|run| format!("• {} · {}", run.context.project, run.context.profile))
-                .unwrap_or_else(|| "• Local execution".to_string())
+                .unwrap_or_else(|| format!("• {}", strings["localExecution"]))
         })
         .collect();
     drop(tracked);
     let handle = app.clone();
     app.dialog()
-        .message(format!(
-            "Quit Benchport and stop these managed runs?\n\n{}",
-            runs.join("\n")
-        ))
-        .title("Quit Benchport")
+        .message(format!("{}\n\n{}", strings["stopManaged"], runs.join("\n")))
+        .title(&strings["quitBenchport"])
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit Benchport".into(),
-            "Cancel".into(),
+            strings["quitBenchport"].clone(),
+            strings["cancel"].clone(),
         ))
         .show(move |confirmed| {
             if confirmed {
@@ -1757,6 +1843,7 @@ pub fn run() {
                 preparing: Arc::new(Mutex::new(HashMap::new())),
                 confirming_quit: AtomicBool::new(false),
                 tray_available,
+                portuguese: AtomicBool::new(false),
             });
             Ok(())
         })
@@ -1782,9 +1869,11 @@ pub fn run() {
             run_readiness,
             replay_output,
             sample_run,
+            monitor_snapshot,
             list_attempts,
             history_options,
             app_version,
+            set_language,
             attempt_output,
             list_projects,
             add_project,

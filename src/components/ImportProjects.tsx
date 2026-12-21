@@ -1,3 +1,4 @@
+import { diagnostic, t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { scanProjectRoot, type Candidate, type Project } from "../api";
@@ -63,7 +64,7 @@ export function ImportProjects({
     setBusy(true);
     setError("");
     try {
-      const picked = await open({ directory: true, multiple: false, title: "Scan project folder" });
+      const picked = await open({ directory: true, multiple: false, title: t("scanProjectFolder") });
       if (typeof picked !== "string") return;
       const candidates = await scanProjectRoot(picked);
       setRoot(picked);
@@ -71,7 +72,7 @@ export function ImportProjects({
       setChecked(candidates.filter((item) => item.root && !known.has(item.path)).map((item) => item.path));
       dialog.current?.showModal();
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setBusy(false);
     }
@@ -84,17 +85,17 @@ export function ImportProjects({
       await onImport(entries.filter((item) => checked.includes(item.path) && !known.has(item.path)));
       dialog.current?.close();
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="import-projects" aria-label="Folder import">
+    <section className="import-projects" aria-label={t("folderImport")}>
       <div className="row wrap">
         <button ref={trigger} aria-busy={busy} disabled={busy} onClick={() => void browse()}>
-          Scan folder
+          {t("scanFolder")}
         </button>
         {suggestions.length > 0 && (
           <button
@@ -105,24 +106,25 @@ export function ImportProjects({
               dialog.current?.showModal();
             }}
           >
-            {suggestions.length} watched folder suggestions
+            {suggestions.length}
+            {" " + t("watchedFolderSuggestions")}
           </button>
         )}
       </div>
       {watched.length > 0 && (
         <details>
-          <summary>Watched folders</summary>
+          <summary>{t("watchedFolders")}</summary>
           {watched.map((path) => (
             <div className="row wrap" key={path}>
               <span className="path">{path}</span>
               <button onClick={() => setWatched((items) => items.filter((item) => path !== item))}>
-                Stop watching
+                {t("stopWatching")}
               </button>
             </div>
           ))}
         </details>
       )}
-      {error && !dialog.current?.open && <p role="alert">{error}</p>}
+      {error && !dialog.current?.open && <p role="alert">{diagnostic(error)}</p>}
       <dialog
         ref={dialog}
         className="import-dialog"
@@ -132,9 +134,9 @@ export function ImportProjects({
           if (busy) event.preventDefault();
         }}
       >
-        <h2 id="import-heading">Review folders</h2>
+        <h2 id="import-heading">{t("reviewFolders")}</h2>
         {root && <p className="path mono">{root}</p>}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{diagnostic(error)}</p>}
         <ul className="list import-list">
           {entries.map((entry) => (
             <li key={entry.path}>
@@ -150,7 +152,8 @@ export function ImportProjects({
                   }
                 />
                 <span>
-                  <strong>{entry.name}</strong> {entry.root && " · Root"} {known.has(entry.path) && " · In catalog"}
+                  <strong>{entry.name}</strong> {entry.root && " " + t("root")}{" "}
+                  {known.has(entry.path) && " " + t("inCatalog")}
                   <br />
                   <small className="path">
                     {entry.path}
@@ -170,16 +173,16 @@ export function ImportProjects({
                 setWatched((items) => (event.target.checked ? [...items, root] : items.filter((item) => item !== root)))
               }
             />{" "}
-            Watch this folder for new project suggestions
+            {t("watchThisFolderForNewProjectSuggestions")}
           </label>
         )}
         <div className="row wrap import-actions">
           <small className="muted">
-            Scan limits · 5 levels, 600 folders, 120 candidates
-            {entries.length >= 120 ? " · Limit reached. Scan a smaller folder." : ""}
+            {t("scanLimits5Levels600Folders120")}
+            {entries.length >= 120 ? " " + t("limitReachedScanASmallerFolder") : ""}
           </small>
           <button disabled={busy} onClick={() => dialog.current?.close()}>
-            Close
+            {t("close")}
           </button>
           <button
             className="primary"
@@ -187,7 +190,7 @@ export function ImportProjects({
             disabled={busy || !checked.some((path) => !known.has(path))}
             onClick={() => void submit()}
           >
-            Import selected
+            {t("importSelected")}
           </button>
         </div>
       </dialog>

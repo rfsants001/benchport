@@ -1,3 +1,4 @@
+import { diagnostic, t, statusLabel } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ExternalLink, RotateCw, Square } from "lucide-react";
@@ -147,7 +148,7 @@ export function RunPanel({
       await (action === "stop" ? onStop : onRestart)();
       // Clearing pending schedules a fresh poll, also after a generation change.
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setPending(undefined);
     }
@@ -158,7 +159,7 @@ export function RunPanel({
       className={"run-panel" + (active ? " active" : "")}
       hidden={!visible}
       onFocus={onFocus}
-      aria-label={projectName + " execution"}
+      aria-label={projectName + " " + t("execution")}
     >
       <header>
         <div className="row wrap">
@@ -170,46 +171,55 @@ export function RunPanel({
             data-working={waiting || undefined}
           >
             {pending === "stop"
-              ? "Stopping"
+              ? t("stopping")
               : pending === "restart"
-                ? "Restarting"
+                ? t("restarting")
                 : state === "running" && readiness
                   ? readiness.ready
-                    ? "Ready"
-                    : "Waiting for readiness"
-                  : (state ?? "Status unavailable")}
-            {details?.code != null && " · exit " + details.code}
+                    ? t("ready")
+                    : t("waitingForReadiness")
+                  : state
+                    ? statusLabel(state)
+                    : t("statusUnavailable")}
+            {details?.code != null && " · " + t("exitCode") + " " + details.code}
           </span>
         </div>
         <div className="row wrap mono run-metadata">
           <span>
-            {distro ? "WSL · " + distro + " / Linux" : "Local"} PID {live ? (sample?.pid ?? "N/A") : "—"}
+            {distro ? t("wsl") + " " + distro + " " + t("linux") : t("localLabel")}
+            {" " + t("pid") + " "}
+            {live ? (sample?.pid ?? t("nA")) : "—"}
           </span>
-          {distro && <span>{live && !sample ? "Guest metrics unavailable" : "Guest tree · lifetime average CPU"}</span>}
-          {readiness && <span title={readiness.method}>Port {readiness.port}</span>}
+          {distro && <span>{live && !sample ? t("guestMetricsUnavailable") : t("guestTreeLifetimeAverageCpu")}</span>}
+          {readiness && (
+            <span title={readiness.method}>
+              {t("port") + " "}
+              {readiness.port}
+            </span>
+          )}
         </div>
         <RunMetrics samples={samples} live={live} />
       </header>
       <details className="run-details">
-        <summary>Details</summary>
+        <summary>{t("details")}</summary>
         <dl>
-          <dt>Profile</dt>
+          <dt>{t("profile")}</dt>
           <dd>{label}</dd>
-          <dt>Command</dt>
+          <dt>{t("command")}</dt>
           <dd className="mono path">{commandLine}</dd>
-          <dt>Directory</dt>
+          <dt>{t("directory")}</dt>
           <dd className="mono path">{directory}</dd>
         </dl>
       </details>
       {error && (
         <p className="notice" role="alert">
-          {error}
+          {diagnostic(error)}
         </p>
       )}
       <Suspense
         fallback={
           <div className="terminal-chassis" role="status" data-working>
-            Loading terminal…
+            {t("loadingTerminal")}
           </div>
         }
       >
@@ -232,26 +242,29 @@ export function RunPanel({
             title={browserUrl}
             onClick={() => {
               setError("");
-              void invoke("open_local_url", { url: browserUrl }).catch((cause) => setError(String(cause)));
+              void invoke("open_local_url", { url: browserUrl }).catch((cause) => setError(diagnostic(cause)));
             }}
           >
-            <ExternalLink size={15} /> Open in browser
+            <ExternalLink size={15} />
+            {" " + t("openInBrowser")}
           </button>
         )}
-        <button disabled={!!pending} onClick={() => void act("restart")} aria-label={"Restart " + projectName}>
-          <RotateCw size={15} /> Restart
+        <button disabled={!!pending} onClick={() => void act("restart")} aria-label={t("restart") + " " + projectName}>
+          <RotateCw size={15} />
+          {" " + t("restart")}
         </button>
         <button
           className="danger"
           disabled={!!pending || !live}
           onClick={() => void act("stop")}
-          aria-label={"Stop " + projectName}
+          aria-label={t("stop") + " " + projectName}
         >
-          <Square size={15} /> Stop
+          <Square size={15} />
+          {" " + t("stop")}
         </button>
         {exited && (
           <button disabled={!!pending} onClick={onClose}>
-            Close panel
+            {t("closePanel")}
           </button>
         )}
       </footer>

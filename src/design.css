@@ -586,19 +586,6 @@ label:not(.row) > :is(input, select) {
   filter: blur(6px);
   user-select: none;
 }
-.opening-stage .opening-enter,
-.opening-stage .opening-skip {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--accent);
-  width: auto;
-  height: auto;
-  padding: 6px 14px;
-}
-.opening-stage .opening-enter {
-  background: var(--accent);
-  color: var(--surface);
-}
 @media (max-width: 1050px) {
   .session-card > .row {
     gap: 8px;
@@ -658,11 +645,7 @@ label:not(.row) > :is(input, select) {
   .history-list {
     max-height: 31vh;
   }
-  .opening-stage .opening-skip {
-    right: 2%;
-    top: auto;
-    bottom: 2%;
-  }
+
 }
 @media (max-width: 540px) {
   .run-metrics,

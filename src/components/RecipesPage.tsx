@@ -1,3 +1,4 @@
+import { diagnostic, t, statusLabel } from "../i18n";
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -20,39 +21,6 @@ import {
 
 import { useDecision } from "./Decision";
 
-const catalog: Recipe[] = [
-  {
-    version: 1,
-    name: "Node development",
-    stack: "Node.js",
-    source: "Benchport built-in",
-    command: "npm",
-    args: ["run", "dev"],
-    steps: [],
-    readiness: null,
-  },
-  {
-    version: 1,
-    name: "Python tests",
-    stack: "Python / uv",
-    source: "Benchport built-in",
-    command: "uv",
-    args: ["run", "pytest"],
-    steps: [],
-    readiness: null,
-  },
-  {
-    version: 1,
-    name: "Rust tests",
-    stack: "Rust",
-    source: "Benchport built-in",
-    command: "cargo",
-    args: ["test"],
-    steps: [],
-    readiness: null,
-  },
-];
-
 export function RecipesPage({
   projects,
   visible,
@@ -64,6 +32,39 @@ export function RecipesPage({
   visible: boolean;
   onImported: (profile: RunProfile, project?: Project) => void;
 }) {
+  const catalog: Recipe[] = [
+    {
+      version: 1,
+      name: t("nodeDevelopment"),
+      stack: "Node.js",
+      source: t("benchportBuiltIn"),
+      command: "npm",
+      args: ["run", "dev"],
+      steps: [],
+      readiness: null,
+    },
+    {
+      version: 1,
+      name: t("pythonTests"),
+      stack: "Python / uv",
+      source: t("benchportBuiltIn"),
+      command: "uv",
+      args: ["run", "pytest"],
+      steps: [],
+      readiness: null,
+    },
+    {
+      version: 1,
+      name: t("rustTests"),
+      stack: "Rust",
+      source: t("benchportBuiltIn"),
+      command: "cargo",
+      args: ["test"],
+      steps: [],
+      readiness: null,
+    },
+  ];
+
   const { ask, dialog } = useDecision();
   const [editing, setEditing] = useState<RunProfile>();
   const [requirements, setRequirements] = useState<RuntimeRequirement[]>([]);
@@ -108,11 +109,11 @@ export function RecipesPage({
               }
             })
             .catch((e) => {
-              if (current) setError(String(e));
+              if (current) setError(diagnostic(e));
             });
       })
       .catch((e) => {
-        if (current) setError(String(e));
+        if (current) setError(diagnostic(e));
       });
     return () => {
       current = false;
@@ -126,7 +127,7 @@ export function RecipesPage({
     setResult("");
     try {
       await saveRequirements(editing.id, requirements);
-      setResult("Saved to profile. Export a recipe from Library to share these requirements.");
+      setResult(t("savedToProfileExportARecipeFrom"));
       setChoices({});
       setInstallTargets({});
       if (requirements.length) {
@@ -134,7 +135,7 @@ export function RecipesPage({
         setSetup({ dir: editing.dir, profileId: editing.id, requirements, plan });
       } else setSetup(undefined);
     } catch (e) {
-      setError(String(e));
+      setError(diagnostic(e));
     } finally {
       setBusy(false);
     }
@@ -145,8 +146,8 @@ export function RecipesPage({
     const path = await open({
       directory: false,
       multiple: false,
-      title: "Open recipe",
-      filters: [{ name: "Recipe JSON", extensions: ["json"] }],
+      title: t("openRecipe"),
+      filters: [{ name: t("recipeJson"), extensions: ["json"] }],
     });
     if (typeof path === "string") {
       setRecipe(await inspectRecipe(path));
@@ -157,7 +158,7 @@ export function RecipesPage({
   }
   async function showImported(profile: RunProfile, project?: Project) {
     onImported(profile, project);
-    const saved = profile.name + " saved in " + (project?.name ?? chosen?.name ?? "the project") + ".";
+    const saved = profile.name + " " + t("savedIn") + " " + (project?.name ?? chosen?.name ?? t("theProject")) + ".";
     setResult(saved);
     if (recipe?.runtimes?.length) {
       const requirements = recipe.runtimes;
@@ -173,7 +174,7 @@ export function RecipesPage({
           ),
         );
       } catch (cause) {
-        setError("Profile saved. Could not inspect runtimes: " + String(cause));
+        setError(t("profileSavedCouldNotInspectRuntimes") + " " + diagnostic(cause));
       }
       return;
     }
@@ -186,13 +187,18 @@ export function RecipesPage({
       const incomplete = report.tools.filter((tool) => tool.status !== "Available");
       if (incomplete.length > 0) {
         setResult(
-          saved + " Review: " + incomplete.map((tool) => tool.name + " (" + tool.status + ")").join(", ") + ".",
+          saved +
+            " " +
+            t("review") +
+            " " +
+            incomplete.map((tool) => tool.name + " (" + statusLabel(tool.status) + ")").join(", ") +
+            ".",
         );
       } else if (report.tools.length > 0) {
-        setResult(saved + " Detected runtimes are available.");
+        setResult(saved + " " + t("detectedRuntimesAreAvailable"));
       }
     } catch (cause) {
-      setError("Profile saved. Runtime setup: " + String(cause));
+      setError(t("profileSavedRuntimeSetup") + " " + diagnostic(cause));
     }
   }
 
@@ -203,7 +209,7 @@ export function RecipesPage({
     setResult("");
     try {
       const folder =
-        target?.local_ref ?? (await open({ directory: true, multiple: false, title: "Choose the project folder" }));
+        target?.local_ref ?? (await open({ directory: true, multiple: false, title: t("chooseTheProjectFolder") }));
       if (typeof folder !== "string") return;
       const known = target ?? (await recipeProject(folder));
       const previous =
@@ -232,24 +238,22 @@ export function RecipesPage({
           JSON.stringify(previous.readiness) === JSON.stringify(recipe.readiness) &&
           versions(prev) === versions(recipe.runtimes ?? []);
         const choice = await ask({
-          title: previous.name + " already exists",
+          title: previous.name + " " + t("alreadyExists"),
           lines: [
             previous.dir,
-            same
-              ? "This profile already matches the recipe."
-              : "Updating keeps local settings, credentials and session links. Review the incoming commands before trusting them.",
+            same ? t("thisProfileAlreadyMatchesTheRecipe") : t("updatingKeepsLocalSettingsCredentialsAndSession"),
             [previous.command, ...previous.args].join(" ") + " → " + [recipe.command, ...recipe.args].join(" "),
-            "Preparation steps · " + previous.steps.length + " → " + recipe.steps.length,
-            "Runtimes · " + versions(prev) + " → " + versions(recipe.runtimes ?? []),
+            t("preparationStepsLabel") + " " + previous.steps.length + " → " + recipe.steps.length,
+            t("runtimes") + " " + versions(prev) + " → " + versions(recipe.runtimes ?? []),
             ...(same
               ? []
               : [
-                  "New preparation · " + JSON.stringify(recipe.steps),
-                  "New readiness · " + JSON.stringify(recipe.readiness),
+                  t("newPreparation") + " " + JSON.stringify(recipe.steps),
+                  t("newReadiness") + " " + JSON.stringify(recipe.readiness),
                 ]),
           ],
-          accept: same ? "Reuse profile" : "Update profile",
-          alternate: "Save a copy",
+          accept: same ? t("reuseProfile") : t("updateProfile"),
+          alternate: t("saveACopy"),
         });
         if (choice === "cancel") return;
         copy = choice === "alternate";
@@ -258,7 +262,7 @@ export function RecipesPage({
       const { project, profile } = await importRecipeFromFolder(recipe, folder, updateId, copy);
       await showImported(profile, project);
     } catch (e) {
-      setError(String(e));
+      setError(diagnostic(e));
     } finally {
       setBusy(false);
     }
@@ -268,19 +272,17 @@ export function RecipesPage({
     <section className="page" hidden={!visible}>
       {dialog}
       <header className="page-head">
-        <h1>Recipes</h1>
-        <button disabled={busy} onClick={() => void pick().catch((cause) => setError(String(cause)))}>
-          Open recipe file
+        <h1>{t("recipes")}</h1>
+        <button disabled={busy} onClick={() => void pick().catch((cause) => setError(diagnostic(cause)))}>
+          {t("openRecipeFile")}
         </button>
       </header>
-      <p className="muted">
-        Recipes prepare a development profile. Use Sessions to open apps, files and links together.
-      </p>
+      <p className="muted">{t("recipesPrepareADevelopmentProfileUseSessions")}</p>
       <input
         type="search"
         className="project-search"
-        placeholder="Search name or stack…"
-        aria-label="Search recipes"
+        placeholder={t("searchNameOrStack")}
+        aria-label={t("searchRecipes")}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
@@ -307,16 +309,19 @@ export function RecipesPage({
       </ul>
       {error && (
         <p role="alert" className="notice">
-          {error}
+          {diagnostic(error)}
         </p>
       )}
       {(recipe || editing) && (
         <div className="project-details" key={editing?.id ?? recipe?.name} aria-busy={busy}>
           {editing && (
             <>
-              <h2>{editing.name} · Runtime requirements</h2>
+              <h2>
+                {editing.name}
+                {" " + t("runtimeRequirementsLabel")}
+              </h2>
               <p className="mono path">{editing.dir}</p>
-              <p>Choose a numeric version or range. Installation requires a separate confirmation.</p>
+              <p>{t("chooseANumericVersionOrRangeInstallation")}</p>
               {["node", "python", "java"].map((id) => {
                 const item = requirements.find((r) => r.id === id);
                 const change = (patch: Partial<RuntimeRequirement>) => {
@@ -346,7 +351,7 @@ export function RecipesPage({
                     {item && (
                       <>
                         <label>
-                          Required version{" "}
+                          {t("requiredVersion")}{" "}
                           <input
                             disabled={busy}
                             placeholder=">=22 <23"
@@ -355,10 +360,10 @@ export function RecipesPage({
                           />
                         </label>
                         <label>
-                          Install target{" "}
+                          {t("installTarget")}{" "}
                           <input
                             disabled={busy}
-                            placeholder="Optional pin"
+                            placeholder={t("optionalPin")}
                             value={item.install ?? ""}
                             onChange={(e) => change({ install: e.target.value || null })}
                           />
@@ -369,7 +374,7 @@ export function RecipesPage({
                 );
               })}
               <button className="primary" disabled={busy} onClick={() => void saveVersions()}>
-                Save and inspect
+                {t("saveAndInspect")}
               </button>
             </>
           )}
@@ -377,10 +382,12 @@ export function RecipesPage({
             <>
               <h2>{recipe.name}</h2>
               <p>
-                {recipe.stack} · {recipe.source} · JSON v{recipe.version}
+                {recipe.stack} · {recipe.source}
+                {" " + t("jsonV")}
+                {recipe.version}
               </p>
               <details>
-                <summary>Review recipe JSON</summary>
+                <summary>{t("reviewRecipeJson")}</summary>
                 <pre className="history-output">{JSON.stringify(recipe, null, 2)}</pre>
               </details>
               <p className="mono path">
@@ -393,7 +400,7 @@ export function RecipesPage({
                       <code className="path">
                         {step.command} {step.args.join(" ")}
                       </code>{" "}
-                      · {step.condition.replace(/_/g, " ")} · {step.required ? "Required" : "Optional"}
+                      · {step.condition.replace(/_/g, " ")} · {step.required ? t("requiredLabel") : t("optionalLabel")}
                     </li>
                   ))}
                 </ol>
@@ -406,7 +413,7 @@ export function RecipesPage({
                     disabled={busy}
                     onChange={(event) => setSetupRuntimes(event.target.checked)}
                   />
-                  Set up supported runtimes with mise after import
+                  {t("setUpSupportedRuntimesWithMiseAfter")}
                 </label>
               )}
               {!recipe.runtimes?.length && (
@@ -417,14 +424,14 @@ export function RecipesPage({
                     disabled={busy}
                     onChange={(event) => setSetupPackages(event.target.checked)}
                   />
-                  Install npm dependencies from the lockfile after import
+                  {t("installNpmDependenciesFromTheLockfileAfter")}
                 </label>
               )}
               <div className="row wrap">
                 <label>
-                  Project folder{" "}
+                  {t("projectFolder")}{" "}
                   <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                    <option value="">Choose registered folder</option>
+                    <option value="">{t("chooseRegisteredFolder")}</option>
                     {folders.map((folder) => (
                       <option key={folder.id} value={folder.id}>
                         {folder.name}
@@ -433,10 +440,10 @@ export function RecipesPage({
                   </select>
                 </label>
                 <button className="primary" disabled={busy} onClick={() => void importInto()}>
-                  Choose folder and import
+                  {t("chooseFolderAndImport")}
                 </button>
                 <button disabled={!chosen || busy} onClick={() => void importInto(chosen)}>
-                  Import into selected project
+                  {t("importIntoSelectedProject")}
                 </button>
               </div>
             </>
@@ -444,29 +451,37 @@ export function RecipesPage({
           {result && <p role="status">{result}</p>}
           {setup && (
             <fieldset className="profile-fields">
-              <legend>Runtime setup · {setup.plan.host}</legend>
+              <legend>
+                {t("runtimeSetup") + " "}
+                {setup.plan.host}
+              </legend>
               {setup.plan.actions.map((item) => (
                 <div key={item.id} className="row wrap">
                   <strong>
                     {item.id} {item.requirement}
                   </strong>
                   {item.reuse ? (
-                    <span>Reuse {item.available}</span>
+                    <span>
+                      {t("reuse") + " "}
+                      {item.available}
+                    </span>
                   ) : !item.install ? (
                     <label>
-                      Install version{" "}
+                      {t("installVersion")}{" "}
                       <input
                         disabled={busy}
                         value={installTargets[item.id] ?? ""}
                         onChange={(event) => setInstallTargets({ ...installTargets, [item.id]: event.target.value })}
-                        placeholder="Exact version"
+                        placeholder={t("exactVersion")}
                       />
                     </label>
                   ) : !item.managers.length ? (
-                    <span>Install a compatible manager in this environment, such as mise, or configure manually.</span>
+                    <span>{t("installACompatibleManagerInThisEnvironment")}</span>
                   ) : (
                     <label>
-                      Install {item.install} with{" "}
+                      {t("install") + " "}
+                      {item.install}
+                      {" " + t("with")}{" "}
                       <select
                         disabled={busy}
                         value={choices[item.id] ?? ""}
@@ -474,7 +489,7 @@ export function RecipesPage({
                           setChoices({ ...choices, [item.id]: event.target.value });
                         }}
                       >
-                        <option value="">Skip for now</option>
+                        <option value="">{t("skipForNow")}</option>
                         {item.managers.map((name) => (
                           <option key={name} value={name}>
                             {name}
@@ -493,11 +508,11 @@ export function RecipesPage({
                     setError("");
                     void applyRecipeRuntime(setup.dir, setup.profileId, setup.requirements, choices)
                       .then((plan) => setSetup({ ...setup, plan }))
-                      .catch((cause) => setError(String(cause)))
+                      .catch((cause) => setError(diagnostic(cause)))
                       .finally(() => setBusy(false));
                   }}
                 >
-                  Apply runtime setup
+                  {t("applyRuntimeSetup")}
                 </button>
                 <button
                   disabled={busy}
@@ -511,11 +526,11 @@ export function RecipesPage({
                     void saveRequirements(setup.profileId, requirements)
                       .then(() => planRecipeRuntime(setup.dir, setup.profileId, requirements))
                       .then((plan) => setSetup({ ...setup, requirements, plan }))
-                      .catch((cause) => setError(String(cause)))
+                      .catch((cause) => setError(diagnostic(cause)))
                       .finally(() => setBusy(false));
                   }}
                 >
-                  Recheck
+                  {t("recheck")}
                 </button>
                 <button
                   disabled={busy || setup.plan.actions.some((item) => !item.reuse)}
@@ -523,12 +538,12 @@ export function RecipesPage({
                     setBusy(true);
                     setError("");
                     void installLockedPackages(setup.dir, undefined, setup.profileId)
-                      .then(() => setResult("Locked npm dependencies checked."))
-                      .catch((cause) => setError(String(cause)))
+                      .then(() => setResult(t("lockedNpmDependenciesChecked")))
+                      .catch((cause) => setError(diagnostic(cause)))
                       .finally(() => setBusy(false));
                   }}
                 >
-                  Install locked npm dependencies
+                  {t("installLockedNpmDependencies")}
                 </button>
               </div>
             </fieldset>

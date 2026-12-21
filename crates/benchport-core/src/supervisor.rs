@@ -45,6 +45,12 @@ impl Supervisor {
         let (pid, guest, linux) = {
             let entries = self.entries.lock();
             let entry = entries.get(run_id)?;
+            if !matches!(
+                entry.process.state(),
+                ProcState::Starting | ProcState::Running
+            ) {
+                return None;
+            }
             (
                 entry.process.pid(),
                 crate::wsl::Project::for_directory(&entry.spec.cwd),
@@ -142,6 +148,46 @@ impl Supervisor {
         }) {
             entries.remove(id);
         }
+    }
+
+    /// Snapshot ownership under lock, then query the OS without blocking stop/restart.
+    pub fn monitor(&self, projects: &[crate::Project]) -> Vec<crate::monitor::Tree> {
+        let mut native = Vec::new();
+        let mut guests = HashMap::<String, Vec<(String, u32)>>::new();
+        {
+            let entries = self.entries.lock();
+            for (id, entry) in entries.iter() {
+                if !matches!(entry.process.state(), ProcState::Running) {
+                    continue;
+                }
+                let source = format!("run:{id}");
+                if let Some(guest) = crate::wsl::Project::for_directory(&entry.spec.cwd) {
+                    if let Some(pid) = entry.process.linux_pid() {
+                        guests.entry(guest.distro).or_default().push((source, pid))
+                    }
+                } else if let Some(pid) = entry.process.pid() {
+                    native.push((source, vec![pid]))
+                }
+            }
+        }
+        let targets = crate::monitor::targets(projects);
+        let mut result = self.sampler.lock().snapshot(native, targets);
+        for (distro, items) in guests {
+            let project = crate::wsl::Project {
+                distro: distro.clone(),
+                directory: String::new(),
+            };
+            let graph = crate::metrics::guest_graph(&project).unwrap_or_default();
+            for (source, pid) in items {
+                result.push(crate::monitor::Tree {
+                    source,
+                    guest: Some(distro.clone()),
+                    roots: vec![pid],
+                    readings: graph.collect(&[pid]),
+                });
+            }
+        }
+        result
     }
 
     pub fn active_ids(&self) -> Vec<Id> {

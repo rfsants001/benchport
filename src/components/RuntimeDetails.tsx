@@ -1,3 +1,4 @@
+import { diagnostic, t, statusLabel } from "../i18n";
 import { useState } from "react";
 import { configureRuntime, inspectRuntime, installLockedPackages, type RuntimeReport } from "../api";
 
@@ -21,28 +22,31 @@ export function RuntimeDetails({
       const operation = { inspect: inspectRuntime, setup: configureRuntime, packages: installLockedPackages }[action];
       setReport(await operation(directory, env, profileId));
     } catch (cause) {
-      setError(String(cause));
+      setError(diagnostic(cause));
     } finally {
       setLoading(false);
     }
   }
   return (
     <details className="profile-editor">
-      <summary>Versions and tools</summary>
+      <summary>{t("versionsAndTools")}</summary>
       <button aria-busy={loading} disabled={loading} onClick={() => void inspect()}>
-        {loading ? "Inspecting…" : "Inspect versions"}
+        {loading ? t("inspecting") : t("inspectVersions")}
       </button>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{diagnostic(error)}</p>}
       {report && (
         <>
           <p>
-            Project version · {report.project ? report.project.version + " · " + report.project.source : "Unspecified"}
+            {t("projectVersion") + " "}
+            {report.project ? report.project.version + " · " + report.project.source : t("unspecified")}
           </p>
           <ul>
             {report.tools.map((tool) => (
               <li key={tool.name}>
-                <strong>{tool.name}</strong> · {tool.status} · Required {tool.required ?? "Unspecified"} ·{" "}
-                {tool.version ?? (tool.executable ? "Version unavailable" : "Executable missing")}
+                <strong>{tool.name}</strong> · {statusLabel(tool.status)}
+                {" " + t("required") + " "}
+                {tool.required ?? t("unspecified")} ·{" "}
+                {tool.version ?? (tool.executable ? t("versionUnavailable") : t("executableMissing"))}
                 {tool.executable && <div className="path mono">{tool.executable}</div>}
               </li>
             ))}
@@ -51,28 +55,32 @@ export function RuntimeDetails({
             <ul>
               {report.technologies.map((technology) => (
                 <li key={technology.name}>
-                  <strong>{technology.name}</strong> · Declared {technology.required} ·{" "}
-                  {technology.installed ?? "Not installed in this folder"}
-                  {technology.locked && " · Locked " + technology.locked}
+                  <strong>{technology.name}</strong>
+                  {" " + t("declared") + " "}
+                  {technology.required} · {technology.installed ?? t("notInstalledInThisFolder")}
+                  {technology.locked && " " + t("locked") + " " + technology.locked}
                 </li>
               ))}
             </ul>
           )}
           {changes.length > 0 && (
             <div className="row wrap">
-              <span>Setup plan · {changes.map((tool) => tool.key + "@" + tool.setup_version).join(", ")}</span>
+              <span>
+                {t("setupPlan") + " "}
+                {changes.map((tool) => tool.key + "@" + tool.setup_version).join(", ")}
+              </span>
               {report.setup_available ? (
                 <button disabled={loading} onClick={() => void inspect("setup")}>
-                  Configure runtimes
+                  {t("configureRuntimes")}
                 </button>
               ) : (
-                <span>Install mise on this host to apply the setup plan.</span>
+                <span>{t("installMiseOnThisHostToApply")}</span>
               )}
             </div>
           )}
           {report.locked_npm && report.technologies.some((technology) => technology.needs_install) && (
             <button disabled={loading} onClick={() => void inspect("packages")}>
-              Install locked npm dependencies
+              {t("installLockedNpmDependencies")}
             </button>
           )}
         </>

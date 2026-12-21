@@ -17,12 +17,12 @@ pub struct Attempt {
     pub profile: String,
     pub command: String,
     pub directory: String,
-    pub started_ms: u64,
+    pub started_ms: i64,
     pub status: String,
     pub exit_code: Option<i32>,
     pub truncated: bool,
     pub source: Option<String>,
-    pub duration_ms: Option<u64>,
+    pub duration_ms: Option<i64>,
     pub private: bool,
     pub session_name: Option<String>,
 }
@@ -46,7 +46,9 @@ impl Attempt {
             started_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
-                .as_millis() as u64,
+                .as_millis()
+                .try_into()
+                .unwrap_or(i64::MAX),
             status: "running".into(),
             exit_code: None,
             truncated: false,
@@ -171,7 +173,9 @@ impl History {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_millis() as u64;
+            .as_millis()
+            .try_into()
+            .unwrap_or(i64::MAX);
         connection.execute("UPDATE attempt_context SET duration_ms=MAX(0, ?2-(SELECT started_ms FROM attempts WHERE id=?1)) WHERE id=?1",params![id.as_str(),now])?;
         let mut old = connection.prepare(
             "SELECT id FROM attempts WHERE status <> 'running' ORDER BY started_ms DESC, rowid DESC LIMIT -1 OFFSET ?1",

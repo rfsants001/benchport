@@ -76,6 +76,10 @@ pub fn validate_composition(
             "writing",
             "study",
             "personal",
+            "streaming",
+            "research",
+            "data",
+            "games",
             "other",
         ]
         .contains(&category)

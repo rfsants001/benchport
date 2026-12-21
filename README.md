@@ -5,30 +5,51 @@
 Bring your project back to the desktop in one step. A **session** brings together the apps, files, folders, links and local services you need for a task. Review what’s ready before launch and return to the same setup tomorrow.
 
 <p>
-  <a href="https://github.com/rfsants001/benchport/actions/runs/49705355886/artifacts/16956709649"><img src=".github/images/download-windows.svg" width="292" height="66" alt="Download Benchport for Windows x64 (ZIP)" /></a>
-  <a href="https://github.com/rfsants001/benchport/actions/runs/49705355886/artifacts/16956828964"><img src=".github/images/download-macos.svg" width="292" height="66" alt="Download Benchport for macOS on Apple silicon (ZIP)" /></a>
+  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.0/Benchport_0.2.0_x64-setup.exe"><img src=".github/images/download-windows.svg" width="292" height="66" alt="Download Benchport for Windows x64 (EXE)" /></a>
+  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.0/Benchport_0.2.0_aarch64.dmg"><img src=".github/images/download-macos.svg" width="292" height="66" alt="Download Benchport for macOS on Apple silicon (DMG)" /></a>
 </p>
 
-<sub>GitHub sign-in required · Unsigned test builds · <a href="#download">Installation and availability</a></sub>
+<sub>v0.2.0 · Direct downloads · Unsigned builds · <a href="#download">Installation and availability</a></sub>
 
-[First session](#first-session) · [Screenshots](#screenshots) · [Windows and WSL](#windows-and-wsl) · [Run from source](#run-from-source)
+[First session](#first-session) · [Resource monitor](#resource-monitor) · [Themes and language](#themes-and-language) · [Screenshots](#screenshots) · [Windows and WSL](#windows-and-wsl) · [Run from source](#run-from-source)
 
 ![Split workspace running a storefront and an API with independent terminals, live CPU and memory graphs](.github/images/workspace-telemetry.png)
 
 ## Download
 
-The buttons above download ZIP archives from [Desktop installers](https://github.com/rfsants001/benchport/actions/runs/49705355886). Sign in to GitHub, download the archive for your system and extract it. These builds expire on **16 March 2027 at 02:53 UTC**. After that, check [newer builds](https://github.com/rfsants001/benchport/actions/workflows/installers.yml) or [build from source](#run-from-source).
+The buttons above download unsigned installers from [Benchport v0.2.0](https://github.com/rfsants001/benchport/releases/tag/v0.2.0). No GitHub account is required. Compare the SHA-256 digest with [SHA256SUMS.txt](https://github.com/rfsants001/benchport/releases/download/v0.2.0/SHA256SUMS.txt) before installing. A checksum verifies file contents. It does not authenticate the publisher.
 
-| System | Package |
+| System | Install |
 | --- | --- |
-| Windows x64 | Open the `.exe` in `nsis/` or the `.msi` in `msi/`. Choose one installer. |
-| macOS (Apple silicon) | Open the `.dmg` in `dmg/` and drag Benchport to Applications. |
-| Debian / Ubuntu / WSLg | In the download directory run `sudo apt install ./your-package.deb` with the actual filename. |
-| Fedora and other Linux desktops | Use the `.rpm` or make the `.AppImage` executable and launch it. |
+| Windows x64 | Quit Benchport from its tray menu, open the `.exe` and complete setup. Reopen Benchport from Start. For WSL projects, use the same Windows installer. |
+| macOS (Apple silicon) | Open the `.dmg` and drag Benchport to Applications. |
+| Debian / Ubuntu | Download the `.deb` from the release. Run `sudo apt install ./filename.deb` in the download folder, substituting the downloaded filename. |
+| Other Linux desktops | Use the `.rpm` or mark the `.AppImage` executable and launch it. |
 
-These test packages are built from [`7407f9e`](https://github.com/rfsants001/benchport/commit/7407f9e97cef3056b619cb978746313cc53c66fe). Verify the source before installing. For Linux, see the [installer workflow](https://github.com/rfsants001/benchport/actions/workflows/installers.yml).
+Your OS may warn about unsigned software. If installation is restricted, [build from source](#run-from-source) or follow your organization's software policy.
+
+## Themes and language
+
+The first launch of this version offers a four-step tour with animated ASCII models. Pause the animation, press **Esc** to skip, or open the relevant screen directly. Replay it from **Preferences**. Choose English or Brazilian Portuguese during the tour or later in Preferences. User content, terminal output and external diagnostics keep their original text.
+
+Choose **Classic**, **Phosphor**, **Lagoon**, **Orchid** or **Arcade**. Each has its own colors, font stack and light, dark and system modes. System fonts vary by platform. **Reduce motion** respects the operating system setting too.
+
+![Welcome tour with a rotating stack of ASCII tiles](.github/images/studio-welcome.png)
+
+## Resource monitor
+
+Open **Monitor** and choose all resources, a group (including subgroups), a session or an individual project or app. Sort by CPU or RAM, or pause sampling to inspect a reading. Add several installed applications with **Library → + Add resource → Add multiple apps**.
+
+![Process tree metrics for a local development session and desktop application](.github/images/resource-monitor.png)
+
+- CPU uses one logical core as 100%. The first reading can be zero while a baseline forms. WSL reports a lifetime average from the guest distribution.
+- RAM sums resident memory per process. Processes shared by multiple trees count once in the total. Shared memory pages can still be included in more than one process.
+- The app matches a registered executable path or a supported launcher target. It can observe a matching app started outside Benchport. It cannot attribute a specific document or browser tab to a session. A dash indicates a stopped, unsupported or unverified process.
+- Project folders contribute managed runs. Links, files and folders do not get invented CPU or memory figures. Monitoring does not give Benchport control over external processes.
 
 ## First session
+
+Choose a template such as development, design, streaming, research, data analysis or game development. You can also start with **Other** and name the session yourself.
 
 1. In **Library → + Add resource**, register an installed app, executable or project folder. You can also scan a parent folder for projects. For services, review the discovered command and choose **Save as profile**.
 2. In **Sessions → Create session**, name your routine and choose a category. Use the suggested items or add your own. Documents, folders and links can be selected directly in the editor.
@@ -49,10 +70,10 @@ These captures use the compiled desktop frontend with sample projects, simulated
 
 | Sessions and favorites | Launch review |
 | --- | --- |
-| ![Development, design and editing sessions in Carbon](.github/images/session-launcher.png) | ![Checking commands, links and readiness before launch](.github/images/launch-review.png) |
+| ![Development, design and editing sessions in Classic dark](.github/images/session-launcher.png) | ![Checking commands, links and readiness before launch](.github/images/launch-review.png) |
 
 <details>
-<summary><strong>Design and video</strong> · Recover a missing document or build a new routine in Paper</summary>
+<summary><strong>Design and video</strong> · Recover a missing document or build a new routine in Orchid light</summary>
 
 | Missing brand book | Video editing draft |
 | --- | --- |
@@ -74,7 +95,7 @@ These captures use the compiled desktop frontend with sample projects, simulated
 <details>
 <summary><strong>Preferences</strong> · Themes, text size, density, motion and privacy</summary>
 
-![Paper theme with desktop and recording preferences](.github/images/desktop-preferences.png)
+![Lagoon theme with desktop and recording preferences](.github/images/desktop-preferences.png)
 
 </details>
 
@@ -141,13 +162,14 @@ The commands above also work in PowerShell. Run them **inside Ubuntu** for a WSL
 
 ```bash
 pnpm build
+pnpm audit
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 pnpm tauri build
 ```
 
-Native installers are written under `target/release/bundle/`. Build on the target OS for its native package. The [CI workflow](.github/workflows/ci.yml) runs the [desktop interaction suite](tests/desktop.cjs) with a simulated Tauri bridge, Chromium, both themes and four viewport sizes.
+Native installers are written under `target/release/bundle/`. Build on the target OS for its native package. The [CI workflow](.github/workflows/ci.yml) runs the [desktop interaction suite](tests/desktop.cjs) with a simulated Tauri bridge, Chromium and four viewport sizes. Run `BENCHPORT_FULL_UI=1 node tests/desktop.cjs` with Playwright and Chromium available to check all eight screens in both languages, five palettes, two modes and four viewport sizes.
 
 ## Repository structure
 

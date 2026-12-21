@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor"]
 members = ["src-tauri", "crates/benchport-core"]
 resolver = "2"
 
@@ -13,3 +14,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+
+# Tauri's GTK 3 backend needs the 0.18 ABI. Backport gtk-rs/gtk-rs-core#1343
+# (RUSTSEC-2024-0429) and build both macro crates with proc-macro-error3.
+# Retire these patches together when the backend moves to GLib >= 0.20.
+[patch.crates-io]
+glib = { path = "vendor/gtk3/glib" }
+glib-macros = { path = "vendor/gtk3/glib-macros" }
+gtk3-macros = { path = "vendor/gtk3/gtk3-macros" }
+
+# tauri-utils only imports skip_serializing_none. Use its upstream macro directly
+# without serde_with's unused optional date/time adapters in the lockfile.
+serde_with = { path = "vendor/serde-with-macros-only" }
+
+# The VariantStrIter regression manifests with optimizations enabled.
+[profile.test.package.glib]
+opt-level = 3

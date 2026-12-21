@@ -1,0 +1,59 @@
+# Upstream: https://crates.io/crates/gtk3-macros/0.18.2
+# Original .crate SHA-256: 52ff3c5b21f14f0736fed6dcfc0bfb4225ebf5725f3c0209edeec181e4d73e9d
+# Port the error macros to proc-macro-error3. Drop unused parser fields.
+[package]
+publish = false
+edition = "2021"
+rust-version = "1.70"
+name = "gtk3-macros"
+version = "0.18.2"
+authors = ["The gtk-rs Project Developers"]
+build = false
+exclude = [
+    "gir-files/*",
+    "src/composite_template.ui",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "UNMAINTAINED Rust bindings for the GTK 3 library (use gtk4-macros instead)"
+homepage = "https://gtk-rs.org/"
+documentation = "https://gtk-rs.org/gtk3-rs/stable/latest/docs/gtk3_macros/"
+readme = false
+keywords = [
+    "gtk",
+    "gtk3",
+    "gtk-rs",
+    "gnome",
+    "GUI",
+]
+categories = [
+    "api-bindings",
+    "gui",
+]
+license = "MIT"
+repository = "https://github.com/gtk-rs/gtk3-rs"
+resolver = "1"
+
+[lib]
+name = "gtk3_macros"
+path = "src/lib.rs"
+proc-macro = true
+
+[dependencies.proc-macro-crate]
+version = "1.0"
+
+[dependencies.proc-macro-error3]
+version = "3.1.1"
+
+[dependencies.proc-macro2]
+version = "1.0"
+
+[dependencies.quote]
+version = "1.0"
+
+[dependencies.syn]
+version = "2.0"
+features = ["full"]

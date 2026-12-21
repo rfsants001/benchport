@@ -214,9 +214,20 @@ fn verify_environment(values: &Environment) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+use keyring_core as keyring;
+
 fn keyring_entry(profile: &Id) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("dev.benchport.profile", profile.as_str())
-        .map_err(|_| "The system credential store is unavailable.".into())
+    const SERVICE: &str = "dev.benchport.profile";
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+    let entry = dbus_secret_service_keyring_store::Store::new().and_then(|store| {
+        // Keep the service and username used by profiles saved with keyring 3.
+        let store: Arc<keyring::CredentialStore> = store;
+        keyring::Entry::new_in_store(&store, SERVICE, profile.as_str())
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+    let entry = keyring::Entry::new(SERVICE, profile.as_str());
+    entry.map_err(|_| "The system credential store is unavailable.".into())
 }
 
 fn load_profile_secret(store: &Store, profile: &Id) -> Result<Environment, String> {
@@ -637,11 +648,7 @@ fn add_project(
 }
 
 #[tauri::command]
-fn open_installed_app(
-    _app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<(), String> {
+fn open_installed_app(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let project = state
         .store
         .list_projects()
@@ -665,16 +672,12 @@ fn open_installed_app(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        use tauri_plugin_opener::OpenerExt;
-        _app.opener()
-            .open_path(project.local_ref, None::<&str>)
-            .map_err(|error| error.to_string())
+        open::that_detached(project.local_ref).map_err(|error| error.to_string())
     }
 }
 
 #[tauri::command]
-fn open_local_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
+fn open_local_url(url: String) -> Result<(), String> {
     let addr = tauri::Url::parse(&url).map_err(|_| "Invalid local URL")?;
     if !matches!(addr.scheme(), "http" | "https")
         || !matches!(addr.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
@@ -683,9 +686,7 @@ fn open_local_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     {
         return Err("Choose a loopback web address.".into());
     }
-    app.opener()
-        .open_url(addr.to_string(), None::<&str>)
-        .map_err(|e| e.to_string())
+    open::that_detached(addr.as_str()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1749,7 +1750,6 @@ fn quit_benchport(app: tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();

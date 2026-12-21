@@ -3,7 +3,6 @@ use benchport_core::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::{io::Read, path::Path};
-use tauri_plugin_opener::OpenerExt;
 
 const LIMIT: u64 = 256 * 1024;
 
@@ -40,7 +39,6 @@ pub fn save_work_session(
 
 #[tauri::command]
 pub fn open_session_item(
-    app: tauri::AppHandle,
     state: tauri::State<'_, super::AppState>,
     session_id: Id,
     item_id: Id,
@@ -55,7 +53,7 @@ pub fn open_session_item(
         return Err("Choose a local resource for this item.".into());
     }
     match item.target {
-        SessionTarget::InstalledApp { value } => super::open_installed_app(app, state, value),
+        SessionTarget::InstalledApp { value } => super::open_installed_app(state, value),
         SessionTarget::File {
             value,
             app: preferred,
@@ -100,23 +98,18 @@ pub fn open_session_item(
                     .map_err(|e| format!("Could not open with the selected app: {e}"))?;
                 Ok(())
             } else {
-                app.opener()
-                    .open_path(value, None::<&str>)
-                    .map_err(|e| e.to_string())
+                open::that_detached(value).map_err(|e| e.to_string())
             }
         }
         SessionTarget::Folder { value } => {
             if !Path::new(&value).is_dir() {
                 return Err("Folder not found. Locate it and retry.".into());
             }
-            app.opener()
-                .open_path(value, None::<&str>)
-                .map_err(|e| e.to_string())
+            open::that_detached(value).map_err(|e| e.to_string())
         }
-        SessionTarget::Url { value } => app
-            .opener()
-            .open_url(web_url(&value)?.to_string(), None::<&str>)
-            .map_err(|e| e.to_string()),
+        SessionTarget::Url { value } => {
+            open::that_detached(web_url(&value)?.as_str()).map_err(|e| e.to_string())
+        }
         SessionTarget::RunProfile { .. } => {
             Err("Start this item through the run supervisor.".into())
         }

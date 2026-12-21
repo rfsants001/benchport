@@ -1,0 +1,43 @@
+# Upstream: https://crates.io/crates/glib-macros/0.18.5
+# Original .crate SHA-256: 0bb0228f477c0900c880fd78c8759b95c7636dbd7842707f49e132378aa2acdc
+# Port the error macros to proc-macro-error3.
+[package]
+publish = false
+edition = "2021"
+rust-version = "1.70"
+name = "glib-macros"
+version = "0.18.5"
+authors = ["The gtk-rs Project Developers"]
+description = "Rust bindings for the GLib library, proc macros crate"
+homepage = "https://gtk-rs.org/"
+documentation = "https://gtk-rs.org/gtk-rs-core/stable/latest/docs/glib_macros/"
+keywords = [
+    "glib",
+    "gtk-rs",
+    "gnome",
+    "GUI",
+]
+license = "MIT"
+repository = "https://github.com/gtk-rs/gtk-rs-core"
+
+[lib]
+proc-macro = true
+
+[dependencies.heck]
+version = "0.4"
+
+[dependencies.proc-macro-crate]
+version = "2.0"
+
+[dependencies.proc-macro-error3]
+version = "3.1.1"
+
+[dependencies.proc-macro2]
+version = "1.0"
+
+[dependencies.quote]
+version = "1.0"
+
+[dependencies.syn]
+version = "2.0"
+features = ["full"]

@@ -23,7 +23,7 @@ tempfile = "3"
 benchport-core = { path = "../crates/benchport-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -34,4 +34,14 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
+
+# Use only the encrypted, synchronous Secret Service backend.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+keyring-core = "1.1"
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+glib = "0.18"

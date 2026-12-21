@@ -1,0 +1,13 @@
+[package]
+name = "serde_with"
+version = "3.25.0+macros-only"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Benchport's macro-only adapter for tauri-utils"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde_with_macros = "3.25"

@@ -5,11 +5,11 @@
 Bring your project back to the desktop in one step. A **session** brings together the apps, files, folders, links and local services you need for a task. Review what’s ready before launch and return to the same setup tomorrow.
 
 <p>
-  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.0/Benchport_0.2.0_x64-setup.exe"><img src=".github/images/download-windows.svg" width="292" height="66" alt="Download Benchport for Windows x64 (EXE)" /></a>
-  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.0/Benchport_0.2.0_aarch64.dmg"><img src=".github/images/download-macos.svg" width="292" height="66" alt="Download Benchport for macOS on Apple silicon (DMG)" /></a>
+  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.1/Benchport_0.2.1_x64-setup.exe"><img src=".github/images/download-windows.svg" width="292" height="66" alt="Download Benchport 0.2.1 for Windows x64 (EXE)" /></a>
+  <a href="https://github.com/rfsants001/benchport/releases/download/v0.2.1/Benchport_0.2.1_aarch64.dmg"><img src=".github/images/download-macos.svg" width="292" height="66" alt="Download Benchport 0.2.1 for macOS on Apple silicon (DMG)" /></a>
 </p>
 
-<sub>v0.2.0 · Direct downloads · Unsigned builds · <a href="#download">Installation and availability</a></sub>
+<sub>v0.2.1 · Direct downloads · Unsigned builds · <a href="#download">Installation and availability</a></sub>
 
 [First session](#first-session) · [Resource monitor](#resource-monitor) · [Themes and language](#themes-and-language) · [Screenshots](#screenshots) · [Windows and WSL](#windows-and-wsl) · [Run from source](#run-from-source)
 
@@ -17,7 +17,7 @@ Bring your project back to the desktop in one step. A **session** brings togethe
 
 ## Download
 
-The buttons above download unsigned installers from [Benchport v0.2.0](https://github.com/rfsants001/benchport/releases/tag/v0.2.0). No GitHub account is required. Compare the SHA-256 digest with [SHA256SUMS.txt](https://github.com/rfsants001/benchport/releases/download/v0.2.0/SHA256SUMS.txt) before installing. A checksum verifies file contents. It does not authenticate the publisher.
+The buttons above download unsigned installers from [Benchport v0.2.1](https://github.com/rfsants001/benchport/releases/tag/v0.2.1). No GitHub account is required. Compare the SHA-256 digest with [SHA256SUMS.txt](https://github.com/rfsants001/benchport/releases/download/v0.2.1/SHA256SUMS.txt) before installing. A checksum verifies file contents. It does not authenticate the publisher.
 
 | System | Install |
 | --- | --- |

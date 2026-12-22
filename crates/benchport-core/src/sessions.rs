@@ -25,11 +25,24 @@ pub struct SessionItem {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionTarget {
-    InstalledApp { value: String },
-    File { value: String, app: Option<String> },
-    Folder { value: String },
-    Url { value: String },
-    RunProfile { value: String },
+    InstalledApp {
+        value: String,
+    },
+    File {
+        value: String,
+        app: Option<String>,
+    },
+    Folder {
+        value: String,
+    },
+    Url {
+        value: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        managed: bool,
+    },
+    RunProfile {
+        value: String,
+    },
 }
 
 impl SessionTarget {
@@ -38,7 +51,7 @@ impl SessionTarget {
             Self::InstalledApp { value }
             | Self::File { value, .. }
             | Self::Folder { value }
-            | Self::Url { value }
+            | Self::Url { value, .. }
             | Self::RunProfile { value } => value,
         }
     }
@@ -341,6 +354,7 @@ mod tests {
                 label: "Preview".into(),
                 target: SessionTarget::Url {
                     value: "http://localhost:5173".into(),
+                    managed: false,
                 },
                 waits_for: Some(provider.clone()),
             },

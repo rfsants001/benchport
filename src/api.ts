@@ -351,6 +351,7 @@ export interface SessionItem {
   label: string;
   app?: string | null;
   waits_for?: string | null;
+  managed?: boolean;
 }
 export interface SavedSession {
   category: string;
@@ -379,8 +380,19 @@ export const saveWorkSession = (draft: Pick<SavedSession, "name" | "category" | 
     category: draft.category,
     items: draft.items,
   });
-export const openSessionItem = (sessionId: string, itemId: string) =>
-  invoke<void>("open_session_item", { sessionId, itemId });
+export interface SessionResource {
+  launchId: string;
+  itemId: string;
+  kind: "external" | "link" | "window" | "closed" | "pending" | "ambiguous";
+  source: string | null;
+}
+export const beginSession = (sessionId: string) => invoke<string>("begin_session", { sessionId });
+export const endSession = (launchId: string) => invoke<void>("end_session", { launchId });
+export const openSessionItem = (launchId: string, itemId: string) =>
+  invoke<SessionResource>("open_session_item", { launchId, itemId });
+export const sessionResources = () => invoke<SessionResource[]>("session_resources");
+export const controlSessionItem = (launchId: string, itemId: string, action: "focus" | "detach" | "close") =>
+  invoke<void>("control_session_item", { launchId, itemId, action });
 export const inspectSessionFile = (path: string) =>
   invoke<
     Pick<SavedSession, "name" | "category" | "items"> & {

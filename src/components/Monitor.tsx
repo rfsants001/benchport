@@ -1,14 +1,7 @@
 import { t } from "../i18n";
 import { useEffect, useState } from "react";
-import {
-  listSessions,
-  monitorSnapshot,
-  type Group,
-  type Project,
-  type ResourceTree,
-  type SavedSession,
-  type Sample,
-} from "../api";
+import { listSessions, type Group, type Project, type SavedSession, type Sample } from "../api";
+import type { Frame, LiveSession } from "../live";
 import { scopes, summarize } from "../telemetry";
 import { RunMetrics, SAMPLE_COUNT } from "./RunMetrics";
 
@@ -17,12 +10,14 @@ interface Props {
   groups: Group[];
   membership: Record<string, string[]>;
   runs: { projectId: string; profileId?: string; runId: string; label: string; projectName: string }[];
-  sessions: { id: string; runs: string[] }[];
+  sessions: LiveSession[];
+  frame: Frame;
+  paused: boolean;
+  setPaused: (value: boolean) => void;
 }
 
-export function Monitor({ projects, groups, membership, runs, sessions }: Props) {
+export function Monitor({ projects, groups, membership, runs, sessions, frame, paused, setPaused }: Props) {
   const [filter, setFilter] = useState("");
-  const [paused, setPaused] = useState(false);
   const [saved, setSaved] = useState<SavedSession[]>([]);
   const [issue, setIssue] = useState(false);
   useEffect(() => {
@@ -78,58 +73,53 @@ export function Monitor({ projects, groups, membership, runs, sessions }: Props)
         <p className="muted">{t("cpuIsPerCoreRamIsResident")}</p>
       </div>
       {issue && <p role="alert">{t("sessionsCouldNotBeLoaded")}</p>}
-      <Readings key={id} paused={paused} sources={keys} projects={projects} runs={runs} />
+      <Readings
+        sessions={sessions}
+        frame={frame}
+        key={id}
+        paused={paused}
+        sources={keys}
+        projects={projects}
+        runs={runs}
+      />
     </section>
   );
 }
 
 function Readings({
+  sessions,
+  frame,
   paused,
   sources,
   projects,
   runs,
-}: Pick<Props, "projects" | "runs"> & { paused: boolean; sources?: string[] }) {
-  const [rows, setRows] = useState<ResourceTree[]>([]);
+}: Pick<Props, "projects" | "runs" | "frame" | "sessions"> & { paused: boolean; sources?: string[] }) {
+  const rows = frame.rows.filter((row) => !sources || sources.includes(row.source));
   const [history, setHistory] = useState<{ at: number; value: Sample | null }[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [guestHistory, setGuestHistory] = useState<{ at: number; value: Sample | null }[]>([]);
+  const failed = frame.error;
   const [sort, setSort] = useState<"cpu" | "ram">("cpu");
-  const signature = JSON.stringify(sources);
   useEffect(() => {
-    if (paused) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const keys = sources ? new Set(sources) : null;
-    const tick = async () => {
-      const start = Date.now();
-      try {
-        if (document.hidden) return;
-        const data = await monitorSnapshot();
-        if (cancelled) return;
-        const visible = data.filter((row) => !keys || keys.has(row.source));
-        setRows(visible);
-        setHistory((prev) => [...prev.slice(1 - SAMPLE_COUNT), { at: Date.now(), value: summarize(visible) }]);
-        setFailed(false);
-      } catch {
-        if (!cancelled) {
-          setRows([]);
-          setFailed(true);
-          setHistory([]);
-        }
-      } finally {
-        if (!cancelled) timer = setTimeout(tick, Math.max(350, 1000 - (Date.now() - start)));
-      }
-    };
-    void tick();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [paused, signature]);
+    if (!frame.at || paused) return;
+    const append = (guest: boolean) => (prev: typeof history) => [
+      ...prev.filter((row) => row.at !== frame.at).slice(1 - SAMPLE_COUNT),
+      { at: frame.at, value: summarize(rows.filter((row) => !!row.guest === guest)) },
+    ];
+    setHistory(append(false));
+    setGuestHistory(append(true));
+  }, [frame, paused]);
   const included = (key: string) => !sources || sources.includes(key);
   const names = new Map<string, string>();
   for (const p of projects) if (p.origin_kind !== "folder" && included("app:" + p.id)) names.set("app:" + p.id, p.name);
   for (const run of runs)
     if (included("run:" + run.runId)) names.set("run:" + run.runId, run.projectName + " · " + run.label);
+  if (sources)
+    for (const session of sessions)
+      for (const item of session.original?.items ?? []) {
+        const source = session.results[item.id]?.resource?.source;
+        if (source && included(source)) names.set(source, session.name + " · " + item.label);
+      }
+  const guest = guestHistory.some((x) => x.value);
   const results = [...names]
     .map(([key, name]) => {
       const row = rows.find((x) => x.source === key);
@@ -146,7 +136,18 @@ function Readings({
             {results.filter((x) => x.sample).length} / {results.length}
           </span>
         </div>
-        <RunMetrics samples={history} live={!!history.length} paused={paused} />
+        {(!guest || history.some((x) => x.value)) && (
+          <>
+            {guest && <h3>{t("thisMachine")}</h3>}
+            <RunMetrics interval={2000} samples={history} live={!!history.length} paused={paused} />
+          </>
+        )}
+        {guest && (
+          <>
+            <h3>WSL · {t("guestAverage")}</h3>
+            <RunMetrics interval={2000} samples={guestHistory} live={!!guestHistory.length} paused={paused} />
+          </>
+        )}
       </div>
       {failed && <p role="alert">{t("unableToSampleProcessesRetrying")}</p>}
       <div className="row wrap monitor-sort">

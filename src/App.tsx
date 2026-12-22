@@ -2,6 +2,10 @@ import { readIds } from "./preferences";
 import { useDecision } from "./components/Decision";
 import {
   appVersion,
+  beginSession,
+  endSession,
+  controlSessionItem,
+  sessionResources,
   historyOptions,
   checkSession,
   allMemberships,
@@ -32,7 +36,6 @@ import {
   createGroup,
   deleteGroup,
   deleteProfile,
-  detectCommands,
   exportRecipe,
   getRunState,
   launchOrder,
@@ -65,10 +68,25 @@ import {
 import { RunPanel } from "./components/RunPanel";
 import { CombinedOutput, type CombinedBuffer } from "./components/CombinedOutput";
 import { ImportProjects } from "./components/ImportProjects";
+import { projectCommands, projectDirectory } from "./projectCommands";
 import { ProfileEditor } from "./components/ProfileEditor";
 import { GroupEditor } from "./components/GroupEditor";
 import { RuntimeDetails } from "./components/RuntimeDetails";
-import { SessionsPage, type CatalogProfile, type LiveSession } from "./components/SessionsPage";
+import { SessionsPage, type CatalogProfile } from "./components/SessionsPage";
+import {
+  activeRun,
+  canClose,
+  createLaunch,
+  logActivity,
+  recordItem,
+  resourceResult,
+  sharedRuns,
+  shutdownOrder,
+  stopConfirmed,
+  useLiveSessions,
+  type LiveSession,
+  type SessionAction,
+} from "./live";
 import { RecipesPage } from "./components/RecipesPage";
 import { NetworkPage } from "./components/NetworkPage";
 import { RunHistory } from "./components/RunHistory";
@@ -186,7 +204,15 @@ export function App() {
   const [error, setError] = useState("");
   const startingLock = useRef(false);
   const launch = useRef<AbortController>();
-  const [sessions, setSessions] = useState<LiveSession[]>([]);
+  const [monitorPaused, setMonitorPaused] = useState(false);
+  const { sessions, setSessions, frame, selectedId, select, change } = useLiveSessions(
+    page === "monitor",
+    monitorPaused,
+  );
+  const [lastResults, setLastResults] = useState<Record<string, Record<string, ItemResult>>>({});
+  const [sessionReport, setSessionReport] = useState("");
+  const [recentActivity, setRecentActivity] = useState<Pick<LiveSession, "id" | "name" | "activity">[]>([]);
+  const [returnSession, setReturnSession] = useState<string>();
   const [stoppingSession, setStoppingSession] = useState(false);
   const [launchRequested, setLaunchRequested] = useState<string>();
   const [skipOptional, setSkipOptional] = useState<string>();
@@ -381,12 +407,6 @@ export function App() {
     return project;
   }
 
-  function projectDirectory(project: Project) {
-    if (project.origin_kind === "folder") return project.local_ref;
-    const index = Math.max(project.local_ref.lastIndexOf("/"), project.local_ref.lastIndexOf("\\"));
-    return index >= 0 ? project.local_ref.slice(0, index + 1) : ".";
-  }
-
   async function selectProject(project: Project) {
     const request = ++selection.current;
     setSkipOptional(undefined);
@@ -394,14 +414,7 @@ export function App() {
     setCommands([]);
     setChosen("");
     setProfiles([]);
-    const [cmds, profs] = await Promise.all([
-      project.origin_kind === "folder"
-        ? detectCommands(project.local_ref)
-        : Promise.resolve(
-            project.origin_kind === "portable" ? [{ label: t("execute"), command: project.local_ref, args: [] }] : [],
-          ),
-      listProfiles(project.id),
-    ]);
+    const [cmds, profs] = await Promise.all([projectCommands(project), listProfiles(project.id)]);
     if (request !== selection.current) return;
     setCommands(cmds);
     setChosen(cmds[0]?.label ?? "");
@@ -517,7 +530,7 @@ export function App() {
     setCombined(false);
     setFocusedRun(runId);
     setLastPanelFocus(runId);
-    setPage("workspace");
+    if (!workOpening.current) setPage("workspace");
     return runId;
   }
 
@@ -558,45 +571,35 @@ export function App() {
 
   const workOpening = useRef(false);
   const [workBusy, setWorkBusy] = useState(false);
-  const [workResults, setWorkResults] = useState<Record<string, Record<string, ItemResult>>>({});
-
   const [runStates, setRunStates] = useState<Record<string, string>>({});
-  function rememberSession(id: string, name: string, ids: string[]) {
-    setSessions((previous) => {
-      const active = previous.find((s) => s.id === id);
-      const runs = [...new Set([...(active?.runs ?? []), ...ids])];
-      return [...previous.filter((s) => s.id !== id), { id, name, runs }];
-    });
+  function showSession(id?: string) {
+    select(id);
+    setPage("sessions");
   }
   function updateStatus(runId: string, state: string) {
-    setRunStates((previous) => ({ ...previous, [runId]: state }));
-    if (state !== "running" && state !== "starting") {
-      setWorkResults((previous) =>
-        Object.fromEntries(
-          Object.entries(previous).map(([session, results]) => [
-            session,
-            Object.fromEntries(
-              Object.entries(results).map(([key, item]) => [
-                key,
-                item.runId === runId ? { ...item, status: state as ItemResult["status"] } : item,
-              ]),
-            ),
-          ]),
-        ),
-      );
-    }
+    setRunStates((prev) => (prev[runId] === state ? prev : { ...prev, [runId]: state }));
+    if (state === "starting") return;
+    setSessions((list) =>
+      list.map((s) => {
+        if (!s.runs.includes(runId)) return s;
+        let next = s;
+        for (const [id, result] of Object.entries(s.results)) {
+          if (result.runId === runId && result.status !== state)
+            next = recordItem(next, id, { runId, status: state as ItemResult["status"] });
+        }
+        return next;
+      }),
+    );
   }
   function forgetRun(id: string) {
-    setSessions((prev) =>
-      prev.map((s) => ({ ...s, runs: s.runs.filter((r) => r !== id) })).filter((s) => s.runs.length),
+    setSessions((list) =>
+      list.map((s) => ({ ...s, runs: s.runs.filter((r) => r !== id) })).filter((s) => s.original || s.runs.length),
     );
     setRunStates((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => key !== id)));
   }
-
   async function openWorkSession(session: SavedSession, requested?: string[]) {
     if (!requested || presentation) {
-      const active =
-        !requested && sessions.find((s) => s.id === session.id && s.runs.some((id) => runStates[id] === "running"));
+      const active = !requested && sessions.find((s) => s.original?.id === session.id);
       const [issues, catalog] = await Promise.all([checkSession(session.id), catalogProfiles()]);
       const selection = requested ? session.items.filter((i) => requested.includes(i.id)) : session.items;
       const available = selection.filter((i) => !issues[i.id]);
@@ -621,20 +624,19 @@ export function App() {
       const answer = await ask({
         title: session.name + " · " + available.length + "/" + selection.length + " " + t("available"),
         sensitive: true,
-        lines: [...lines, t("onlyManagedRunsCanBeStoppedHere")],
+        lines: [...lines, t("sessionControlHint")],
         accept: active
-          ? t("returnToWorkspace")
+          ? t("viewSession")
           : requested
             ? t("openItem")
             : available.length === selection.length
               ? t("openAll")
               : t("openAvailable"),
-        alternate: active ? t("reopenAvailableItems") : undefined,
+        alternate: active ? t("anotherLaunch") : undefined,
       });
       if (answer === "cancel") return;
       if (active && answer === "accept") {
-        setFocusedRun(active.runs.find((id) => runStates[id] === "running") ?? active.runs[0]);
-        setPage("workspace");
+        showSession(active.id);
         return;
       }
       const recent = readIds("recent");
@@ -653,16 +655,26 @@ export function App() {
     return guardedStart(() => dispatchSession(session, requested));
   }
 
-  async function dispatchSession(session: SavedSession, requested?: string[], snapshot?: CatalogProfile[]) {
+  async function dispatchSession(
+    session: SavedSession,
+    requested?: string[],
+    snapshot?: CatalogProfile[],
+    existing?: LiveSession,
+  ) {
     const signal = launch.current!.signal;
+    const launchId = existing?.id ?? (await beginSession(session.id));
+    if (!existing) {
+      const next = logActivity(createLaunch(launchId, session.name, session), session.name, t("openingLabel"));
+      setLastResults((previous) => ({ ...previous, [session.id]: {} }));
+      setSessions((list) => [...list, next]);
+    }
+    setSessionReport("");
+    showSession(launchId);
 
     workOpening.current = true;
     setWorkBusy(true);
-    const record = (id: string, result: ItemResult) =>
-      setWorkResults((previous) => ({
-        ...previous,
-        [session.id]: { ...previous[session.id], [id]: result },
-      }));
+    const record = (id: string, result: ItemResult) => change(launchId, (s) => recordItem(s, id, result));
+    const needs: Record<string, string[]> = {};
     const selected = session.items.filter((item) => !requested || requested.includes(item.id));
     const started = new Map<string, string>();
     const pending = selected.filter((item) => item.waits_for);
@@ -679,7 +691,7 @@ export function App() {
               record(item.id, { status: "blocked", detail: t("chooseAnAvailableRunProfileInEdit") });
               continue;
             }
-            await startSession({ name: session.name, profiles: [item.value] }, started, catalog);
+            await startSession({ name: session.name, profiles: [item.value] }, started, catalog, needs);
             if (!started.has(item.value)) throw new Error(t("theRunDidNotStart"));
             record(item.id, { status: "running", runId: started.get(item.value) });
           } else {
@@ -687,8 +699,7 @@ export function App() {
               record(item.id, { status: "blocked", detail: t("chooseALocalResourceInEdit") });
               continue;
             }
-            await openSessionItem(session.id, item.id);
-            record(item.id, { status: "dispatched" });
+            record(item.id, resourceResult(await openSessionItem(launchId, item.id)));
           }
         } catch (cause) {
           record(item.id, { status: "failed", detail: diagnostic(cause) });
@@ -721,8 +732,7 @@ export function App() {
           try {
             await waitForProvider(runId, row);
             if (signal.aborted) throw new Error(t("launchCancelled"));
-            await openSessionItem(session.id, item.id);
-            record(item.id, { status: "dispatched" });
+            record(item.id, resourceResult(await openSessionItem(launchId, item.id)));
           } catch (cause) {
             record(item.id, { status: "failed", detail: diagnostic(cause) });
           }
@@ -730,14 +740,10 @@ export function App() {
       );
     } finally {
       if (signal.aborted) setError(t("launchCancelledNoMoreItemsWillOpen"));
-      if (started.size) {
-        const ids = [...new Set(started.values())];
-        rememberSession(session.id, session.name, ids);
-        setPage("workspace");
-        setFocusedRun(ids[ids.length - 1]);
-        setLastPanelFocus(ids[ids.length - 1]);
-        setCombined(false);
-      }
+      change(launchId, (s) => {
+        const next = { ...s, runs: [...new Set([...s.runs, ...started.values()])], needs: { ...s.needs, ...needs } };
+        return signal.aborted ? logActivity(next, s.name, t("launchCancelled")) : next;
+      });
       setPreparingName("");
 
       workOpening.current = false;
@@ -749,6 +755,7 @@ export function App() {
     session: Pick<SavedSession, "name" | "profiles">,
     workTargets?: Map<string, string>,
     snapshot?: CatalogProfile[],
+    needs: Record<string, string[]> = {},
   ) {
     const execute = async () => {
       const catalog = snapshot ?? (await catalogProfiles());
@@ -793,6 +800,7 @@ export function App() {
             newRuns.push(runId);
           }
           targets.set(step.profile, runId);
+          needs[runId] = step.waits_on.map((profileId) => targets.get(profileId)).filter((id): id is string => !!id);
           if (providers.has(step.profile)) await waitForProvider(runId, row);
         }
       } catch (cause) {
@@ -805,7 +813,9 @@ export function App() {
         return;
       }
       const ids = [...targets.values()];
-      rememberSession("profile:" + session.profiles.join(","), session.name, ids);
+      const id = "profile:" + session.profiles.join(",");
+      const entry = { ...createLaunch(id, session.name), runs: ids, needs };
+      setSessions((list) => [...list.filter((s) => s.id !== id), entry]);
       setFocusedRun(ids[ids.length - 1]);
       setLastPanelFocus(ids[ids.length - 1]);
       setCombined(false);
@@ -814,33 +824,168 @@ export function App() {
     return workTargets ? execute() : guardedStart(execute);
   }
 
+  async function restartActive(item: ActiveRun) {
+    await restartRun(item.runId);
+    updateStatus(item.runId, "running");
+    archivePartialOutput(item);
+    setRuns((items) =>
+      items.map((run) => (run.runId === item.runId ? { ...run, generation: run.generation + 1 } : run)),
+    );
+  }
+
+  function resourceUpdate(session: LiveSession, id: string, result: ItemResult) {
+    change(session.id, (s) => recordItem(s, id, result));
+  }
+
+  async function closeResource(session: LiveSession, id: string) {
+    await controlSessionItem(session.id, id, "close");
+    for (let i = 0; i < 16; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const resource = (await sessionResources()).find((row) => row.launchId === session.id && row.itemId === id);
+      if (resource?.kind === "closed") {
+        resourceUpdate(session, id, resourceResult(resource));
+        return;
+      }
+    }
+    throw new Error(t("waitingForApp"));
+  }
+
+  async function actOnItem(session: LiveSession, action: SessionAction, id: string) {
+    const run = runs.find((r) => r.runId === id);
+    if (action === "terminal" && run) {
+      setReturnSession(session.id);
+      setFocusedRun(id);
+      setLastPanelFocus(id);
+      setCombined(false);
+      setSplit(false);
+      setPage("workspace");
+      return;
+    }
+    if (stoppingSession || startingLock.current) return;
+    const item = session.original?.items.find((i) => i.id === id);
+    if (action === "open" && session.original && item) {
+      const saved = session.original;
+      return guardedStart(() => dispatchSession(saved, [id], undefined, session));
+    }
+    setStoppingSession(true);
+    try {
+      if (action === "stop" || action === "restart") {
+        if (!run || !session.runs.includes(id)) return;
+        const shared = sharedRuns(session, sessions).has(id);
+        const dependent = sessions.some(
+          (s) =>
+            (!shared || action !== "stop" || s.id === session.id) &&
+            s.runs.some((other) => s.needs[other]?.includes(id) && activeRun(runStates[other])),
+        );
+        if (dependent) throw new Error(t("activeDependents"));
+        if (shared && action === "stop") {
+          change(session.id, (s) => {
+            let next = { ...s, runs: s.runs.filter((r) => r !== id) };
+            for (const [key, result] of Object.entries(s.results))
+              if (result.runId === id) next = recordItem(next, key, { detached: true, status: "stopped" });
+            return next;
+          });
+          return;
+        }
+        if (shared && !confirmRunImpact(run, t("restart"))) return;
+        if (action === "restart") await restartActive(run);
+        else updateStatus(id, await stopConfirmed(id));
+        change(session.id, (s) => logActivity(s, run.label, action === "restart" ? t("restart") : t("badge_stopped")));
+      } else if (item) {
+        if (action === "close") await closeResource(session, id);
+        else if (action === "detach" || action === "focus") {
+          await controlSessionItem(session.id, id, action);
+          if (action === "detach") resourceUpdate(session, id, { status: "stopped", detached: true });
+        }
+      }
+    } catch (cause) {
+      change(session.id, (s) => logActivity(s, item?.label ?? run?.label ?? s.name, diagnostic(cause)));
+      throw cause;
+    } finally {
+      setStoppingSession(false);
+    }
+  }
+
   async function stopSession(session: LiveSession) {
     if (startingLock.current || stoppingSession) return;
-    const others = sessions.filter((item) => item.id !== session.id);
-    const shared = new Set(others.flatMap((item) => item.runs));
-    const live = session.runs.filter((id) => !runStates[id] || ["running", "starting"].includes(runStates[id]));
-    const exclusive = live.filter((runId) => !shared.has(runId));
-    const names = runs.filter((run) => exclusive.includes(run.runId)).map((run) => run.projectName + " · " + run.label);
+    const shared = sharedRuns(session, sessions);
+    const live = shutdownOrder(session).filter((id) => activeRun(runStates[id]));
+    const name = (id: string) => runs.find((r) => r.runId === id)?.label ?? session.name;
+    const items = (session.original?.items ?? []).filter((item) => {
+      const result = session.results[item.id];
+      return result?.resource && !result.detached && result.resource.kind !== "closed";
+    });
+    const lines = [
+      ...live.map((id) => (shared.has(id) ? t("keepShared") : t("stop")) + " · " + name(id)),
+      ...items.map(
+        (item) => (canClose(session.results[item.id]) ? t("close") : t("keepExternal")) + " · " + item.label,
+      ),
+    ];
     if (
-      !window.confirm(
-        names.length
-          ? t("stop") +
-              " " +
-              session.name +
-              "?\n\n" +
-              names.join("\n") +
-              (exclusive.length < live.length ? "\n\n" + t("sharedRunsWillStayActive") : "")
-          : t("close") + " " + session.name + t("itsSharedRunsWillStayActive"),
-      )
+      (await ask({
+        title: session.name,
+        lines: lines.length ? lines : [t("endTracking")],
+        accept: t("stopSession"),
+        sensitive: true,
+      })) !== "accept"
     )
       return;
     setStoppingSession(true);
+    const errors: string[] = [];
+    const retained = new Set<string>(shared);
+    const final = { ...session.results };
     try {
-      const outcomes = await Promise.allSettled(exclusive.map(stopRun));
-      const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (errors.length) throw new Error(errors.map((item) => String(item.reason)).join("\n"));
-      exclusive.forEach((id) => updateStatus(id, "stopped"));
-      setSessions(others);
+      for (const id of live) {
+        if ([...retained].some((child) => session.needs[child]?.includes(id))) retained.add(id);
+        if (retained.has(id)) continue;
+        try {
+          const state = await stopConfirmed(id);
+          updateStatus(id, state);
+          for (const [key, result] of Object.entries(final))
+            if (result.runId === id) final[key] = { ...result, status: state as ItemResult["status"] };
+        } catch (e) {
+          retained.add(id);
+          errors.push(name(id) + " · " + diagnostic(e));
+        }
+      }
+      await Promise.all(
+        items.map(async (item) => {
+          try {
+            if (canClose(session.results[item.id])) await closeResource(session, item.id);
+            else await controlSessionItem(session.id, item.id, "detach");
+            final[item.id] = { status: "stopped", detached: !canClose(session.results[item.id]) };
+            resourceUpdate(session, item.id, final[item.id]);
+          } catch (e) {
+            errors.push(item.label + " · " + diagnostic(e));
+          }
+        }),
+      );
+      if (errors.length) {
+        change(session.id, (s) => logActivity(s, session.name, errors.join(" · ")));
+        throw new Error(errors.join(" · "));
+      }
+      if (session.original) {
+        await endSession(session.id);
+        const savedId = session.original.id;
+        for (const [key, result] of Object.entries(final))
+          if (result.runId && retained.has(result.runId)) final[key] = { status: "stopped", detached: true };
+        setLastResults((previous) => ({ ...previous, [savedId]: final }));
+      }
+      let finished = session;
+      for (const [key, result] of Object.entries(final)) finished = recordItem(finished, key, result);
+      const { id, name: label, activity } = logActivity(finished, session.name, t("sessionEnded"));
+      setRecentActivity((previous) => [{ id, name: label, activity }, ...previous.slice(0, 9)]);
+      setSessions((list) => list.filter((s) => s.id !== session.id));
+      select(undefined);
+      setSessionReport(
+        session.name +
+          " · " +
+          t("sessionEnded") +
+          " · " +
+          t("preservedItems") +
+          " " +
+          (live.filter((id) => retained.has(id)).length + items.filter((i) => !canClose(session.results[i.id])).length),
+      );
     } finally {
       setStoppingSession(false);
     }
@@ -1023,6 +1168,7 @@ export function App() {
                 aria-current={page === route ? "page" : undefined}
                 onClick={() => {
                   setMenu(false);
+                  if (page === "sessions" && route === "sessions") select(undefined);
                   setPage(route);
                 }}
               >
@@ -1556,6 +1702,12 @@ export function App() {
             <header className="page-head">
               <div>
                 <h1>{t("workspace")}</h1>
+                {returnSession && sessions.some((s) => s.id === returnSession) && (
+                  <button onClick={() => showSession(returnSession)}>
+                    <span aria-hidden="true">← </span>
+                    {t("backToSession")}
+                  </button>
+                )}
                 <p className="muted">
                   {focusedSession
                     ? focusedSession.name + " · " + focusedSession.runs.length + " " + t("managed")
@@ -1651,27 +1803,7 @@ export function App() {
                         }}
                         onRestart={async () => {
                           if (!confirmRunImpact(item, t("restart"))) return;
-                          await restartRun(item.runId);
-                          updateStatus(item.runId, "running");
-                          setWorkResults((previous) =>
-                            Object.fromEntries(
-                              Object.entries(previous).map(([session, results]) => [
-                                session,
-                                Object.fromEntries(
-                                  Object.entries(results).map(([key, result]) => [
-                                    key,
-                                    result.runId === item.runId ? { ...result, status: "running" as const } : result,
-                                  ]),
-                                ),
-                              ]),
-                            ),
-                          );
-                          archivePartialOutput(item);
-                          setRuns((items) =>
-                            items.map((run) =>
-                              run.runId === item.runId ? { ...run, generation: run.generation + 1 } : run,
-                            ),
-                          );
+                          await restartActive(item);
                         }}
                         onClose={() =>
                           perform(async () => {
@@ -1695,11 +1827,24 @@ export function App() {
             profiles={catalogProfiles}
             projects={projects}
             onAddApp={() => addOrigin("installed_app", false)}
-            sessions={sessions.filter((s) =>
-              s.runs.some((id) => !runStates[id] || ["starting", "running"].includes(runStates[id])),
-            )}
-            results={workResults}
-            clearResults={(id) => setWorkResults((prev) => ({ ...prev, [id]: {} }))}
+            onAddFolder={() => addOrigin("folder", false)}
+            onProfileCreated={({ profile }) => {
+              if (profile.project_id === selected?.id)
+                setProfiles((items) => [...items.filter((item) => item.id !== profile.id), profile]);
+            }}
+            sessions={sessions}
+            live={{
+              frame,
+              selectedId,
+              select: showSession,
+              runStates,
+              runs,
+              report: sessionReport,
+              recentActivity,
+              onItem: (session, action, id) => perform(() => actOnItem(session, action, id)),
+            }}
+            results={lastResults}
+            clearResults={(id) => setLastResults((prev) => ({ ...prev, [id]: {} }))}
             busy={starting || stoppingSession || workBusy}
             onStart={(session, ids) => perform(() => openWorkSession(session, ids))}
             onStop={(session) => perform(() => stopSession(session))}
@@ -1721,7 +1866,16 @@ export function App() {
             runs={runs.filter((r) => runStates[r.runId] === "running")}
           />
           {page === "monitor" && !intro && (
-            <Monitor projects={projects} sessions={sessions} groups={groups} membership={membership} runs={runs} />
+            <Monitor
+              frame={frame}
+              paused={monitorPaused}
+              setPaused={setMonitorPaused}
+              projects={projects}
+              sessions={sessions}
+              groups={groups}
+              membership={membership}
+              runs={runs}
+            />
           )}
           <RunHistory visible={page === "runs" && !intro} />
 

@@ -152,7 +152,15 @@ impl Supervisor {
 
     /// Snapshot ownership under lock, then query the OS without blocking stop/restart.
     pub fn monitor(&self, projects: &[crate::Project]) -> Vec<crate::monitor::Tree> {
-        let mut native = Vec::new();
+        self.monitor_with_roots(projects, Vec::new())
+    }
+
+    /// Extra roots must come from live native handles, never from a frontend PID.
+    pub fn monitor_with_roots(
+        &self,
+        projects: &[crate::Project],
+        mut native: Vec<(String, Vec<u32>)>,
+    ) -> Vec<crate::monitor::Tree> {
         let mut guests = HashMap::<String, Vec<(String, u32)>>::new();
         {
             let entries = self.entries.lock();

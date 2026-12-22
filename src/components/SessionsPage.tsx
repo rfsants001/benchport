@@ -11,24 +11,23 @@ import {
   type SavedSession,
 } from "../api";
 
+import { LiveSessions, type LiveControls } from "./LiveSessions";
+import type { LiveSession } from "../live";
 import { WorkSessionEditor, type ItemResult } from "./WorkSessionEditor";
 
 export interface CatalogProfile {
   project: Project;
   profile: RunProfile;
 }
-export interface LiveSession {
-  id: string;
-  name: string;
-  runs: string[];
-}
-
 export function SessionsPage({
   visible,
   profiles,
   projects,
   onAddApp,
+  onAddFolder,
+  onProfileCreated,
   sessions,
+  live,
   busy,
   results,
   onStart,
@@ -39,13 +38,17 @@ export function SessionsPage({
   clearResults: (id: string) => void;
   profiles: () => Promise<CatalogProfile[]>;
   sessions: LiveSession[];
+  live: LiveControls;
   projects: Project[];
   onAddApp: () => Promise<Project | undefined>;
+  onAddFolder: () => Promise<Project | undefined>;
+  onProfileCreated: (entry: CatalogProfile) => void;
   results: Record<string, Record<string, ItemResult>>;
   busy: boolean;
   onStart: (session: SavedSession, ids?: string[]) => void;
   onStop: (session: LiveSession) => void;
 }) {
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [catalog, setCatalog] = useState<CatalogProfile[]>([]);
   const [saved, setSaved] = useState<SavedSession[]>([]);
   const [links, setLinks] = useState<Dependency[]>([]);
@@ -61,10 +64,24 @@ export function SessionsPage({
   useEffect(() => {
     if (!visible) return;
     let active = true;
-    void Promise.all([profiles(), listSessions(), listDependencies()])
-      .then(([profiles, sessions, dependencies]) => {
+    void profiles()
+      .then((items) => {
+        if (active) setCatalog(items);
+      })
+      .catch((cause) => {
+        if (active) setError(diagnostic(cause));
+      });
+    return () => {
+      active = false;
+    };
+  }, [visible, projects, catalogRevision]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void Promise.all([listSessions(), listDependencies()])
+      .then(([sessions, dependencies]) => {
         if (!active) return;
-        setCatalog(profiles);
         setSaved(sessions);
         setLinks(dependencies);
       })
@@ -74,7 +91,7 @@ export function SessionsPage({
     return () => {
       active = false;
     };
-  }, [visible, projects]);
+  }, [visible]);
 
   function profileLabel(id: string) {
     const entry = catalog.find(({ profile }) => profile.id === id);
@@ -85,101 +102,106 @@ export function SessionsPage({
     return checked ? [...items, id] : items.filter((item) => item !== id);
   }
 
+  const individual = sessions.find((s) => s.id === live.selectedId);
   return (
     <section className="page sessions-page" hidden={!visible}>
       <header className="page-head">
-        <h1>{t("sessions")}</h1>
+        <h1>{individual?.name ?? t("sessions")}</h1>
+        {individual && (
+          <button onClick={() => live.select()}>
+            <span aria-hidden="true">← </span>
+            {t("allSessions")}
+          </button>
+        )}
       </header>
       {error && (
         <p role="alert" className="notice">
           {diagnostic(error)}
         </p>
       )}
-      {sessions.length > 0 && (
-        <section className="project-details">
-          <h2>{t("activeSessions")}</h2>
-          {sessions.map((session) => (
-            <div className="row wrap profile" key={session.id}>
-              <strong>{session.name}</strong>
-              <button disabled={busy} onClick={() => onStop(session)}>
-                {t("stopSession")}
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
-      <WorkSessionEditor
-        saved={saved}
-        projects={projects}
-        onAddApp={onAddApp}
-        catalog={catalog}
-        busy={busy}
-        results={results}
-        onSaved={(session) => {
-          clearResults(session.id);
-          setSaved((items) => [...items.filter((item) => item.id !== session.id), session]);
-        }}
-        onOpen={onStart}
-        onError={setError}
-        onDelete={(session) =>
-          attempt(async () => {
-            await deleteSession(session.id);
+      <LiveSessions visible={visible} sessions={sessions} busy={busy} onStop={onStop} {...live} />
+      <div hidden={!!individual} className="session-catalog">
+        <WorkSessionEditor
+          saved={saved}
+          projects={projects}
+          onAddApp={onAddApp}
+          onAddFolder={onAddFolder}
+          onProfileCreated={(entry) => {
+            setCatalog((items) => [...items.filter(({ profile }) => profile.id !== entry.profile.id), entry]);
+            setCatalogRevision((value) => value + 1);
+            onProfileCreated(entry);
+          }}
+          catalog={catalog}
+          busy={busy}
+          results={results}
+          onSaved={(session) => {
             clearResults(session.id);
-            setSaved((items) => items.filter((item) => item.id !== session.id));
-          })
-        }
-      />
-      {catalog.length > 0 && (
-        <details className="project-details session-dependencies">
-          <summary>{t("runProfileDependencies")}</summary>
-          <label>
-            {t("startProfile")}
-            <select
-              value={consumer}
-              onChange={(event) => {
-                const id = event.target.value;
-                setConsumer(id);
-                setProviders(links.filter((link) => link.consumer_profile === id).map((link) => link.provider_profile));
-              }}
-            >
-              <option value="">{t("chooseConsumerProfile")}</option>
-              {catalog.map(({ profile }) => (
-                <option key={profile.id} value={profile.id}>
-                  {profileLabel(profile.id)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {consumer && (
-            <fieldset className="memberships">
-              <legend>{t("waitFor")}</legend>
-              {catalog
-                .filter(({ profile }) => profile.id !== consumer)
-                .map(({ profile }) => (
-                  <label className="row" key={profile.id}>
-                    <input
-                      type="checkbox"
-                      checked={providers.includes(profile.id)}
-                      onChange={(event) => setProviders(toggle(providers, profile.id, event.target.checked))}
-                    />{" "}
+            setSaved((items) => [...items.filter((item) => item.id !== session.id), session]);
+          }}
+          onOpen={onStart}
+          onError={setError}
+          onDelete={(session) =>
+            attempt(async () => {
+              await deleteSession(session.id);
+              clearResults(session.id);
+              setSaved((items) => items.filter((item) => item.id !== session.id));
+            })
+          }
+        />
+        {catalog.length > 0 && (
+          <details className="project-details session-dependencies">
+            <summary>{t("runProfileDependencies")}</summary>
+            <label>
+              {t("startProfile")}
+              <select
+                value={consumer}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  setConsumer(id);
+                  setProviders(
+                    links.filter((link) => link.consumer_profile === id).map((link) => link.provider_profile),
+                  );
+                }}
+              >
+                <option value="">{t("chooseConsumerProfile")}</option>
+                {catalog.map(({ profile }) => (
+                  <option key={profile.id} value={profile.id}>
                     {profileLabel(profile.id)}
-                  </label>
+                  </option>
                 ))}
-            </fieldset>
-          )}
-          <button
-            disabled={busy || !consumer}
-            onClick={() =>
-              attempt(async () => {
-                await setDependencies(consumer, providers);
-                setLinks(await listDependencies());
-              })
-            }
-          >
-            {t("saveDependencies")}
-          </button>
-        </details>
-      )}
+              </select>
+            </label>
+            {consumer && (
+              <fieldset className="memberships">
+                <legend>{t("waitFor")}</legend>
+                {catalog
+                  .filter(({ profile }) => profile.id !== consumer)
+                  .map(({ profile }) => (
+                    <label className="row" key={profile.id}>
+                      <input
+                        type="checkbox"
+                        checked={providers.includes(profile.id)}
+                        onChange={(event) => setProviders(toggle(providers, profile.id, event.target.checked))}
+                      />{" "}
+                      {profileLabel(profile.id)}
+                    </label>
+                  ))}
+              </fieldset>
+            )}
+            <button
+              disabled={busy || !consumer}
+              onClick={() =>
+                attempt(async () => {
+                  await setDependencies(consumer, providers);
+                  setLinks(await listDependencies());
+                })
+              }
+            >
+              {t("saveDependencies")}
+            </button>
+          </details>
+        )}
+      </div>
     </section>
   );
 }

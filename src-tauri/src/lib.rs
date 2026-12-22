@@ -5,6 +5,7 @@
 //! ownership, PTY handling and lifecycle live in the core crate.
 
 mod instance;
+mod live;
 mod preview;
 mod vpn;
 mod work_sessions;
@@ -49,6 +50,7 @@ struct AppState {
     store: Arc<Store>,
     history: Arc<History>,
     previews: preview::Previews,
+    live: live::Registry,
     tracked: Arc<Mutex<HashMap<Id, TrackedRun>>>,
     preparing: Arc<Mutex<HashMap<Id, Arc<AtomicBool>>>>,
     confirming_quit: AtomicBool,
@@ -581,9 +583,16 @@ async fn monitor_snapshot(
 ) -> Result<Vec<benchport_core::monitor::Tree>, String> {
     let owner = Arc::clone(&state.supervisor);
     let store = Arc::clone(&state.store);
+    let live = state.live.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let roots = live.roots();
         let projects = store.list_projects().map_err(|e| e.to_string())?;
-        Ok(owner.monitor(&projects))
+        let mut result = owner.monitor_with_roots(&projects, roots);
+        // A process can exit during sampling. Reject stale session roots.
+        result.retain(|row| {
+            !row.source.starts_with("owned:") || live.contains(&row.source, &row.roots)
+        });
+        Ok(result)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1659,7 +1668,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         "show" => show_main_window(app),
         "favorites" => {
             show_main_window(app);
-            let _ = app.emit("benchport://favorites", ());
+            let _ = app.emit_to("main", "benchport://favorites", ());
         }
         "quit" => request_quit(app.clone()),
         _ => (),
@@ -1747,6 +1756,18 @@ fn quit_benchport(app: tauri::AppHandle) {
     let _ = app.run_on_main_thread(move || request_quit(handle));
 }
 
+fn main_only(
+    handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    move |invoke| {
+        if invoke.message.webview().label() != "main" {
+            invoke.resolver.reject("Not available in a session window.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1756,7 +1777,8 @@ pub fn run() {
             // Output sink: forward every chunk to the UI, tagged with its run.
             let sink: benchport_core::OutputSink =
                 Arc::new(move |run_id: Id, event: OutputEvent| {
-                    let _ = handle.emit(
+                    let _ = handle.emit_to(
+                        "main",
                         "benchport://output",
                         OutputPayload {
                             run_id: run_id.to_string(),
@@ -1833,6 +1855,7 @@ pub fn run() {
             }
             let tray_available = tray_is_supported() && setup_tray(app.handle()).is_ok();
             app.manage(AppState {
+                live: live::Registry::default(),
                 _catalog_lock: catalog_lock,
                 capture_context: AtomicBool::new(false),
                 supervisor,
@@ -1848,6 +1871,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let app = window.app_handle();
@@ -1857,7 +1883,7 @@ pub fn run() {
                 request_quit(app.clone());
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(main_only(tauri::generate_handler![
             detect_commands,
             start_run,
             stop_run,
@@ -1925,12 +1951,16 @@ pub fn run() {
             work_sessions::session_checks,
             work_sessions::resolve_session_root,
             work_sessions::save_work_session,
-            work_sessions::open_session_item,
+            live::begin_session,
+            live::open_session_item,
+            live::session_resources,
+            live::control_session_item,
+            live::end_session,
             work_sessions::inspect_session_file,
             work_sessions::export_work_session,
             save_session,
             delete_session,
-        ])
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running benchport");
 }

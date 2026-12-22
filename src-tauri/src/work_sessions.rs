@@ -6,7 +6,7 @@ use std::{io::Read, path::Path};
 
 const LIMIT: u64 = 256 * 1024;
 
-fn web_url(raw: &str) -> Result<tauri::Url, String> {
+pub(super) fn web_url(raw: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(raw).map_err(|_| "Enter a valid web URL.".to_owned())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
@@ -27,7 +27,7 @@ pub fn save_work_session(
     items: Vec<SessionItem>,
 ) -> Result<SavedSession, String> {
     for item in &items {
-        if let SessionTarget::Url { value } = &item.target {
+        if let SessionTarget::Url { value, .. } = &item.target {
             web_url(value)?;
         }
     }
@@ -37,18 +37,10 @@ pub fn save_work_session(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
-pub fn open_session_item(
+pub(super) fn open_external(
     state: tauri::State<'_, super::AppState>,
-    session_id: Id,
-    item_id: Id,
+    item: SessionItem,
 ) -> Result<(), String> {
-    let session = find_session(&state, &session_id)?;
-    let item = session
-        .items
-        .into_iter()
-        .find(|item| item.id == item_id)
-        .ok_or("Session item no longer exists.")?;
     if item.target.value().is_empty() {
         return Err("Choose a local resource for this item.".into());
     }
@@ -107,7 +99,7 @@ pub fn open_session_item(
             }
             open::that_detached(value).map_err(|e| e.to_string())
         }
-        SessionTarget::Url { value } => {
+        SessionTarget::Url { value, .. } => {
             open::that_detached(web_url(&value)?.as_str()).map_err(|e| e.to_string())
         }
         SessionTarget::RunProfile { .. } => {
@@ -116,7 +108,7 @@ pub fn open_session_item(
     }
 }
 
-fn find_session(state: &super::AppState, id: &Id) -> Result<SavedSession, String> {
+pub(super) fn find_session(state: &super::AppState, id: &Id) -> Result<SavedSession, String> {
     state
         .store
         .sessions()
@@ -154,7 +146,7 @@ impl PortableSession {
         validate_composition(&self.name, &self.category, &self.items)?;
         for item in &mut self.items {
             match &mut item.target {
-                SessionTarget::Url { value } => {
+                SessionTarget::Url { value, .. } => {
                     let mut url = web_url(value)?;
                     url.set_query(None);
                     url.set_fragment(None);
@@ -318,7 +310,7 @@ pub async fn session_checks(
                     Path::new(value).is_file() && app.as_deref().is_none_or(app_ok)
                 }
                 SessionTarget::Folder { value } => Path::new(value).is_dir(),
-                SessionTarget::Url { value } => web_url(value).is_ok(),
+                SessionTarget::Url { value, .. } => web_url(value).is_ok(),
                 SessionTarget::RunProfile { value } => profiles
                     .iter()
                     .any(|p| p.id.as_str() == value && Path::new(&p.dir).is_dir()),

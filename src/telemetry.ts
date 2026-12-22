@@ -1,5 +1,15 @@
 import type { ResourceTree, Sample, Group, SavedSession, Project } from "./api";
 
+import type { LiveSession } from "./live";
+export function resourceKeys(session: LiveSession) {
+  return [
+    ...session.runs.map((id) => "run:" + id),
+    ...Object.values(session.results).flatMap((result) =>
+      result.resource?.source && result.resource.kind !== "closed" ? [result.resource.source] : [],
+    ),
+  ];
+}
+
 type Source = { projectId: string; profileId?: string; runId: string };
 export function groupIds(groups: Group[], id: string | null) {
   const ids = new Set(id === null ? [] : [id]);
@@ -15,7 +25,7 @@ export function scopes(
   groups: Group[],
   membership: Record<string, string[]>,
   saved: SavedSession[],
-  live: { id: string; runs: string[] }[],
+  live: LiveSession[],
   runs: Source[],
 ) {
   const projectKeys = (id: string) => [
@@ -31,20 +41,29 @@ export function scopes(
         keys: projects.filter((p) => membership[p.id]?.some((x) => ids.has(x))).flatMap((p) => projectKeys(p.id)),
       };
     }),
-    ...saved.map((s) => {
-      const profiles = new Set([...s.profiles, ...s.items.filter((i) => i.kind === "run_profile").map((i) => i.value)]);
-      return {
-        id: "session:" + s.id,
-        label: s.name,
-        keys: [
-          ...s.items.flatMap((i) =>
-            i.kind === "installed_app" ? ["app:" + i.value] : i.kind === "file" && i.app ? ["app:" + i.app] : [],
-          ),
-          ...runs.filter((r) => r.profileId && profiles.has(r.profileId)).map((r) => "run:" + r.runId),
-          ...(live.find((x) => x.id === s.id)?.runs ?? []).map((id) => "run:" + id),
-        ],
-      };
-    }),
+    ...live.map((session) => ({
+      id: "session:" + session.id,
+      label: session.name + " · " + new Date(session.startedAt).toLocaleTimeString(),
+      keys: resourceKeys(session),
+    })),
+    ...saved
+      .filter((s) => !live.some((x) => x.original?.id === s.id))
+      .map((s) => {
+        const profiles = new Set([
+          ...s.profiles,
+          ...s.items.filter((i) => i.kind === "run_profile").map((i) => i.value),
+        ]);
+        return {
+          id: "session:" + s.id,
+          label: s.name,
+          keys: [
+            ...s.items.flatMap((i) =>
+              i.kind === "installed_app" ? ["app:" + i.value] : i.kind === "file" && i.app ? ["app:" + i.app] : [],
+            ),
+            ...runs.filter((r) => r.profileId && profiles.has(r.profileId)).map((r) => "run:" + r.runId),
+          ],
+        };
+      }),
     ...projects.map((p) => ({ id: "resource:" + p.id, label: p.name, keys: projectKeys(p.id) })),
   ];
   return options;

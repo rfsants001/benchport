@@ -1,16 +1,20 @@
 import { t } from "../i18n";
 import { useState } from "react";
-import type { Readiness, Step } from "../api";
+import type { CommandOption, Readiness, Step } from "../api";
 
 export function ProfileEditor({
   directory,
   busy,
+  choices,
+  saveLabel,
   onRun,
   onSave,
 }: {
   directory: string;
   busy: boolean;
-  onRun: (
+  choices?: CommandOption[];
+  saveLabel?: string;
+  onRun?: (
     name: string,
     command: string,
     args: string[],
@@ -29,9 +33,17 @@ export function ProfileEditor({
     secrets: Record<string, string>,
   ) => void;
 }) {
-  const [name, setName] = useState("");
-  const [command, setCommand] = useState("");
-  const [argumentsText, setArgumentsText] = useState("");
+  const [name, setName] = useState(choices?.[0]?.label ?? "");
+  const [command, setCommand] = useState(choices?.[0]?.command ?? "");
+  const [argumentsText, setArgumentsText] = useState(choices?.[0]?.args.join("\n") ?? "");
+  const [preset, setPreset] = useState(choices?.length ? 0 : -1);
+  function chooseCommand(index: number) {
+    const choice = choices?.[index];
+    if (!name.trim() || name === choices?.[preset]?.label) setName(choice?.label ?? "");
+    setCommand(choice?.command ?? "");
+    setArgumentsText(choice?.args.join("\n") ?? "");
+    setPreset(index);
+  }
   const [workingDirectory, setWorkingDirectory] = useState(directory);
   const [variables, setVariables] = useState<{ id: string; key: string; value: string; secret: boolean }[]>([]);
   const env = Object.fromEntries(
@@ -69,27 +81,8 @@ export function ProfileEditor({
       : undefined;
   const args = argumentsText.split(/\r?\n/).filter((arg) => arg !== "");
   const valid = !!command.trim() && !!workingDirectory.trim() && validPort && validVariables;
-  return (
-    <details className="profile-editor">
-      <summary>{t("customCommand")}</summary>
-      <div className="profile-fields">
-        <label>
-          {t("profileName") + " "}
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("develop")} />
-        </label>
-        <label>
-          {t("executable") + " "}
-          <input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="npm" />
-        </label>
-        <label>
-          {t("workingDirectory") + " "}
-          <input value={workingDirectory} onChange={(event) => setWorkingDirectory(event.target.value)} />
-        </label>
-        <label>
-          {t("argumentsOnePerLine") + " "}
-          <textarea rows={3} value={argumentsText} onChange={(event) => setArgumentsText(event.target.value)} />
-        </label>
-      </div>
+  const advanced = (
+    <>
       <fieldset>
         <legend>{t("readiness")}</legend>
         <div className="profile-fields">
@@ -110,6 +103,7 @@ export function ProfileEditor({
             <input value={portVariable} onChange={(event) => setPortVariable(event.target.value)} placeholder="PORT" />
           </label>
         </div>
+        {!validPort && <p role="alert">{t("profileReadinessHint")}</p>}
       </fieldset>
       <fieldset className="preparation-editor">
         <legend>{t("environment")}</legend>
@@ -243,19 +237,79 @@ export function ProfileEditor({
           {t("addStep")}
         </button>
       </fieldset>
+    </>
+  );
+  const editor = (
+    <>
+      {!!choices?.length && (
+        <label>
+          {t("discoveredCommand")}
+          <select value={preset} onChange={(event) => chooseCommand(Number(event.target.value))}>
+            {choices.map((choice, index) => (
+              <option key={index} value={index}>
+                {choice.label} · {[choice.command, ...choice.args].join(" ")}
+              </option>
+            ))}
+            <option value={-1}>{t("customCommand")}</option>
+          </select>
+        </label>
+      )}
+      <div className="profile-fields">
+        <label>
+          {t("profileName") + " "}
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("develop")} />
+        </label>
+        <label>
+          {t("executable") + " "}
+          <input
+            value={command}
+            onChange={(event) => {
+              setCommand(event.target.value);
+              setPreset(-1);
+            }}
+            placeholder="npm"
+          />
+        </label>
+        <label>
+          {t("workingDirectory") + " "}
+          <input value={workingDirectory} onChange={(event) => setWorkingDirectory(event.target.value)} />
+        </label>
+        <label>
+          {t("argumentsOnePerLine") + " "}
+          <textarea
+            rows={3}
+            value={argumentsText}
+            onChange={(event) => {
+              setArgumentsText(event.target.value);
+              setPreset(-1);
+            }}
+          />
+        </label>
+      </div>
+      {onRun ? (
+        advanced
+      ) : (
+        <details className="profile-editor">
+          <summary>{t("profileOptions")}</summary>
+          {advanced}
+        </details>
+      )}
       <div className="row wrap">
+        {onRun && (
+          <button
+            disabled={!valid || busy || steps.length > 0}
+            onClick={() =>
+              onRun(name.trim() || command.trim(), command.trim(), args, workingDirectory.trim(), readiness, {
+                ...env,
+                ...secrets,
+              })
+            }
+          >
+            {t("runCommand")}
+          </button>
+        )}
         <button
-          disabled={!valid || busy || steps.length > 0}
-          onClick={() =>
-            onRun(name.trim() || command.trim(), command.trim(), args, workingDirectory.trim(), readiness, {
-              ...env,
-              ...secrets,
-            })
-          }
-        >
-          {t("runCommand")}
-        </button>
-        <button
+          className={onRun ? undefined : "primary"}
           disabled={!valid || !name.trim() || busy}
           onClick={() =>
             onSave(
@@ -276,9 +330,16 @@ export function ProfileEditor({
             )
           }
         >
-          {t("saveCustomProfile")}
+          {saveLabel ?? t("saveCustomProfile")}
         </button>
       </div>
+    </>
+  );
+  if (!onRun) return editor;
+  return (
+    <details className="profile-editor">
+      <summary>{t("customCommand")}</summary>
+      {editor}
     </details>
   );
 }

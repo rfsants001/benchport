@@ -1,6 +1,8 @@
+import { itemState } from "../live";
 import { diagnostic, t } from "../i18n";
 import { useListMotion } from "../motion";
 import { readIds } from "../preferences";
+import { SessionProfileDialog } from "./SessionProfileDialog";
 import { useDecision } from "./Decision";
 import { resolveRoot } from "../api";
 import { useEffect, useRef, useState } from "react";
@@ -34,6 +36,9 @@ const templates: Record<string, SessionKind[]> = {
 };
 export type ItemResult = {
   runId?: string;
+  resource?: import("../api").SessionResource;
+  detached?: boolean;
+  openedAt?: number;
   status: "completed" | "stopped" | "opening" | "dispatched" | "running" | "blocked" | "failed";
   detail?: string;
 };
@@ -42,6 +47,8 @@ export function WorkSessionEditor({
   saved,
   projects,
   onAddApp,
+  onAddFolder,
+  onProfileCreated,
   catalog,
   busy,
   results,
@@ -55,6 +62,8 @@ export function WorkSessionEditor({
   catalog: CatalogProfile[];
   busy: boolean;
   onAddApp: () => Promise<Project | undefined>;
+  onAddFolder: () => Promise<Project | undefined>;
+  onProfileCreated: (entry: CatalogProfile) => void;
   results: Record<string, Record<string, ItemResult>>;
   onSaved: (session: SavedSession) => void;
   onOpen: (session: SavedSession, ids?: string[]) => void;
@@ -87,6 +96,8 @@ export function WorkSessionEditor({
   ];
   const filters = [{ name: t("benchportSession"), extensions: ["json"] }];
   const [draft, setDraft] = useState<Pick<SavedSession, "name" | "category" | "items"> & { id?: string }>();
+  const [profileTarget, setProfileTarget] = useState<{ itemId?: string }>();
+  const [profileNotice, setProfileNotice] = useState("");
   const editing = !!draft;
   const sessionMotion = useListMotion<HTMLElement>(".session-card, .session-item-fields");
   const create = useRef<HTMLButtonElement>(null);
@@ -118,6 +129,28 @@ export function WorkSessionEditor({
         current && { ...current, items: current.items.map((item) => (item.id === id ? { ...item, ...change } : item)) },
     );
   }
+  function linkProfile(entry: CatalogProfile) {
+    const { profile, project } = entry;
+    const target = draft?.items.find((item) => item.id === profileTarget?.itemId);
+    setProfileTarget(undefined);
+    onProfileCreated(entry);
+    if (!draft) {
+      setProfileNotice(t("savedInLibrary") + " · " + project.name + " · " + profile.name);
+    } else if (target) {
+      const custom = target.label.trim() && target.label.toLowerCase() !== t("runProfile").toLowerCase();
+      const label = custom ? target.label : profile.name;
+      patch(target.id, { label, value: profile.id });
+    } else {
+      sessionMotion.measure();
+      setDraft({
+        ...draft,
+        items: [
+          ...draft.items,
+          { id: crypto.randomUUID(), kind: "run_profile", label: profile.name, value: profile.id },
+        ],
+      });
+    }
+  }
   function move(index: number, offset: number) {
     sessionMotion.measure();
     setDraft((current) => {
@@ -139,6 +172,15 @@ export function WorkSessionEditor({
   return (
     <section ref={sessionMotion.container} className="project-details">
       {dialog}
+      {profileTarget && (
+        <SessionProfileDialog
+          projects={projects}
+          inDraft={editing}
+          onAddFolder={onAddFolder}
+          onCreated={linkProfile}
+          onCancel={() => setProfileTarget(undefined)}
+        />
+      )}
       {!draft && (
         <>
           <header className="session-section-head">
@@ -209,8 +251,22 @@ export function WorkSessionEditor({
               >
                 {t("importSession")}
               </button>
+              <button
+                disabled={blocked}
+                onClick={() => {
+                  setProfileNotice("");
+                  setProfileTarget({});
+                }}
+              >
+                {t("newRunProfile")}
+              </button>
             </div>
           </header>
+          {profileNotice && (
+            <p role="status" className="notice">
+              {profileNotice}
+            </p>
+          )}
           <div className="session-search row wrap">
             <input
               type="search"
@@ -391,17 +447,7 @@ export function WorkSessionEditor({
                         </div>
                         {result && (
                           <small role="status" key={result.status} className={"item-" + result.status}>
-                            {
-                              {
-                                dispatched: t("requestSent"),
-                                running: t("badge_running"),
-                                blocked: t("blocked"),
-                                failed: t("badge_failed"),
-                                opening: t("openingLabel"),
-                                stopped: t("badge_stopped"),
-                                completed: t("badge_completed"),
-                              }[result.status]
-                            }
+                            {itemState(result)}
                             {result.detail && " · " + result.detail}
                           </small>
                         )}
@@ -527,6 +573,14 @@ export function WorkSessionEditor({
                   {t("addItem")}
                 </button>
               </div>
+              <button
+                type="button"
+                className="session-new-profile"
+                disabled={blocked || draft.items.length >= 100}
+                onClick={() => setProfileTarget({})}
+              >
+                {t("addProjectWithCommand")}
+              </button>
               {templates[draft.category] && (
                 <div className="session-suggestions row wrap">
                   <span className="eyebrow">{t("suggestedLabel")}</span>
@@ -598,6 +652,17 @@ export function WorkSessionEditor({
                         ))}
                     </select>
                   </label>
+                  <label className="live-link-mode">
+                    <input
+                      type="checkbox"
+                      checked={!!item.managed}
+                      onChange={(event) => patch(item.id, { managed: event.target.checked })}
+                    />
+                    <span>
+                      {t("managedLinkMode")}
+                      <small>{t("managedLinkHint")}</small>
+                    </span>
+                  </label>
                 </>
               )}
               {(item.kind === "file" || item.kind === "folder") && (
@@ -660,17 +725,22 @@ export function WorkSessionEditor({
                 </button>
               )}
               {item.kind === "run_profile" && (
-                <label>
-                  {t("runProfile")}{" "}
-                  <select value={item.value} onChange={(event) => patch(item.id, { value: event.target.value })}>
-                    <option value="">{t("chooseRunProfile")}</option>
-                    {catalog.map(({ project, profile }) => (
-                      <option key={profile.id} value={profile.id}>
-                        {project.name} · {profile.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="session-item-picker">
+                  <label>
+                    {t("runProfile")}{" "}
+                    <select value={item.value} onChange={(event) => patch(item.id, { value: event.target.value })}>
+                      <option value="">{t("chooseRunProfile")}</option>
+                      {catalog.map(({ project, profile }) => (
+                        <option key={profile.id} value={profile.id}>
+                          {project.name} · {profile.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button type="button" disabled={blocked} onClick={() => setProfileTarget({ itemId: item.id })}>
+                    {t("newRunProfile")}
+                  </button>
+                </div>
               )}
               <div className="row wrap">
                 <button type="button" disabled={!index} onClick={() => move(index, -1)}>

@@ -7,6 +7,7 @@ const SEGMENTS = 12;
 
 function Plot({
   label,
+  interval,
   unit,
   values,
   max,
@@ -14,6 +15,7 @@ function Plot({
   paused,
 }: {
   label: string;
+  interval: number;
   unit: string;
   values: (number | null | undefined)[];
   max: number;
@@ -48,7 +50,7 @@ function Plot({
         })}
       </div>
       <div className="run-plot-axis">
-        <span>{t("35S")}</span>
+        <span>{interval === 1000 ? t("35S") : t("70Seconds")}</span>
         <span>
           {t("peak")}{" "}
           {values.some((v) => v != null)
@@ -64,20 +66,22 @@ function Plot({
 
 export function RunMetrics({
   samples,
+  interval = 1000,
   live,
   paused,
 }: {
   paused?: boolean;
   samples: { at: number; value: Sample | null }[];
+  interval?: number;
   live: boolean;
 }) {
   const end = samples[samples.length - 1]?.at;
   const slots: (Sample | null | undefined)[] = Array(SAMPLE_COUNT).fill(undefined);
   if (end) {
-    const start = end - (SAMPLE_COUNT - 1) * 1000;
-    slots.fill(null, Math.max(0, Math.round((samples[0].at - start) / 1000)));
+    const start = end - (SAMPLE_COUNT - 1) * interval;
+    slots.fill(null, Math.max(0, Math.round((samples[0].at - start) / interval)));
     for (const point of samples) {
-      const index = Math.round((point.at - start) / 1000);
+      const index = Math.round((point.at - start) / interval);
       if (index >= 0) slots[index] = point.value;
     }
   }
@@ -87,8 +91,8 @@ export function RunMetrics({
   const ramMax = 2 ** Math.ceil(Math.log2(Math.max(64, ...ram.map((value) => value ?? 0))));
   return (
     <section className="run-metrics mono" aria-label={t("processTreeMetrics")}>
-      <Plot label={t("cpu")} unit="%" values={cpu} max={cpuMax} live={live} paused={paused} />
-      <Plot label={t("ram")} unit="MiB" values={ram} max={ramMax} live={live} paused={paused} />
+      <Plot interval={interval} label={t("cpu")} unit="%" values={cpu} max={cpuMax} live={live} paused={paused} />
+      <Plot interval={interval} label={t("ram")} unit="MiB" values={ram} max={ramMax} live={live} paused={paused} />
     </section>
   );
 }

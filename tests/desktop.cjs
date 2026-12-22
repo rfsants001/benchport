@@ -38,6 +38,9 @@ const assert = require("node:assert/strict");
     await page.addInitScript((version) => {
       const calls = (window.benchportCalls = []);
       const runs = new Map();
+      const createdProfiles = [];
+      let launches = 0;
+      const resources = new Map();
       const callbacks = new Map();
       const listeners = new Map();
       let serial = 0;
@@ -69,7 +72,20 @@ const assert = require("node:assert/strict");
                   { pid: 99, cpu: 7, bytes: 10485760 },
                 ],
               },
-              { source: "run:run-2", guest: null, roots: [99], readings: [{ pid: 99, cpu: 7, bytes: 10485760 }] },
+              {
+                source: "run:run-2",
+                guest: window.guestTest ? "Ubuntu" : null,
+                roots: [99],
+                readings: [{ pid: 99, cpu: 7, bytes: 10485760 }],
+              },
+              ...[...resources.values()]
+                .filter((r) => r.kind === "window")
+                .map((r) => ({
+                  source: r.source,
+                  guest: null,
+                  roots: [99],
+                  readings: [{ pid: 99, cpu: 7, bytes: 10485760 }],
+                })),
             ];
           if (name === "app_version") return "Benchport " + version;
           if (name === "session_checks") return {};
@@ -79,6 +95,7 @@ const assert = require("node:assert/strict");
               { id: "child", name: "Product", parent: "g1" },
             ];
           if (name === "all_memberships") return { 0: ["child"], 1: [] };
+          if (name === "plugin:dialog|open" && args.options?.directory && !args.options.multiple) return "/dev/Worker";
           if (name === "plugin:dialog|open") return ["/apps/Design.exe", "/apps/Design.exe", "/apps/Writer.exe"];
           if (name === "add_project") {
             const item = {
@@ -91,13 +108,49 @@ const assert = require("node:assert/strict");
             projects.push(item);
             return item;
           }
+          if (name === "save_profile") {
+            if (window.failProfileSave) throw Error("Profile save failed");
+            const { projectId, secretEnv, ...fields } = args;
+            const profile = { ...fields, project_id: projectId, id: "new-" + createdProfiles.length, revision: 1 };
+            createdProfiles.push(profile);
+            return profile;
+          }
+          if (name === "save_work_session")
+            return {
+              ...args,
+              id: args.id ?? "draft",
+              profiles: args.items.filter((item) => item.kind === "run_profile").map((item) => item.value),
+            };
           if (name === "catalog_profiles")
             return (await Promise.all(projects.map((p) => this.invoke("list_profiles", { projectId: p.id })))).flat();
           if (name === "recipe_requirements") return [];
           if (name === "list_archived") return [];
           if (name === "cancel_preparation" || name === "set_archived") return;
           if (name === "cleanup_credentials" || name === "count_credentials") return 0;
-          if (name === "open_session_item" || name === "remove_project") return;
+          if (name === "begin_session") return "launch-" + ++launches;
+          if (name === "end_session") {
+            for (const [key, row] of resources) if (row.launchId === args.launchId) resources.delete(key);
+            return;
+          }
+          if (name === "open_session_item") {
+            const kind = args.itemId === "d" ? "link" : args.itemId === "e" ? "window" : "external";
+            const row = { ...args, kind, source: kind === "window" ? "owned:" + args.launchId : null };
+            resources.set(args.launchId + "/" + args.itemId, row);
+            return row;
+          }
+          if (name === "session_resources") return [...resources.values()];
+          if (name === "control_session_item") {
+            const key = args.launchId + "/" + args.itemId;
+            const row = resources.get(key);
+            if (args.action === "detach") resources.delete(key);
+            if (args.action === "close") {
+              if (window.failClose && row.kind === "window") throw Error("Unsaved work");
+              if (!["link", "window"].includes(row.kind)) throw Error("Wrong close target");
+              row.kind = "closed";
+            }
+            return;
+          }
+          if (name === "remove_project") return;
           if (name === "prepare_profile") {
             await new Promise((r) => setTimeout(r, 600));
             return;
@@ -126,11 +179,15 @@ const assert = require("node:assert/strict");
                   { id: "a", kind: "run_profile", label: "Local dev", value: "p1" },
                   { id: "b", kind: "url", label: "QA link", value: "https://example.org/preview" },
                   { id: "c", kind: "run_profile", label: "Service", value: "p2" },
+                  { id: "d", kind: "url", label: "Preview", value: "https://example.org/app", managed: true },
+                  { id: "e", kind: "installed_app", label: "Editor", value: "local-app" },
                 ],
                 profiles: ["p1"],
               },
             ];
-          if (name === "list_profiles")
+          if (name === "list_profiles") {
+            const created = createdProfiles.filter((p) => p.project_id === args.projectId);
+            if (!["0", "1"].includes(args.projectId)) return created;
             return args.projectId === "0"
               ? [
                   {
@@ -145,6 +202,7 @@ const assert = require("node:assert/strict");
                     steps: [{ command: "node", args: ["--version"], condition: "always", required: false }],
                     env: {},
                   },
+                  ...created,
                 ]
               : [
                   {
@@ -158,7 +216,9 @@ const assert = require("node:assert/strict");
                     steps: [{ command: "node", args: [], condition: "always", required: false }],
                     env: {},
                   },
+                  ...created,
                 ];
+          }
           if (name === "launch_order") return args.profiles.map((profile) => ({ profile, waits_on: [] }));
           if (["dependencies", "list_previews", "list_networks"].includes(name)) return [];
           if (name === "vpn_status") {
@@ -312,10 +372,41 @@ const assert = require("node:assert/strict");
       assert.equal(results[0][1].skipOptional, false);
       assert.equal(results.filter(([n]) => ["start_run", "open_session_item"].includes(n)).length, 0);
       await click("Dismiss");
+      async function stopSession() {
+        await click("Stop session");
+        await page.getByRole("dialog").getByRole("button", { name: "Stop session", exact: true }).click();
+      }
+      await stopSession();
       await click("Open session");
       await click("Open all");
       await page.waitForFunction(() => window.benchportCalls.filter(([n]) => n === "start_run").length === 2);
-      await page.waitForTimeout(250);
+      await page.locator(".live-overview .run-plot.cpu strong").getByText("20.0%").waitFor();
+      await page.locator(".live-overview .run-plot.ram strong").getByText("20 MiB").waitFor();
+      await page
+        .locator(".live-item")
+        .filter({ hasText: "Local dev" })
+        .getByRole("button", { name: "View terminal" })
+        .click();
+      await click("Back to session");
+      await btn("All sessions").waitFor();
+      await page.locator(".live-item").filter({ hasText: "Editor" }).getByText("10 MiB").waitFor();
+      await page.evaluate(() => {
+        window.guestTest = true;
+      });
+      await page.locator(".live-overview h3").filter({ hasText: "WSL" }).waitFor();
+      assert.equal(await page.locator(".live-overview .run-plot.cpu strong").last().textContent(), "7.0%");
+      await page.evaluate(() => {
+        window.guestTest = false;
+      });
+      for (const width of [740, 426, 1200]) {
+        await page.setViewportSize({ width, height: 680 });
+        assert.ok(await page.locator("main.main").evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+      }
+      await page.setViewportSize({ width: 1450, height: 920 });
+      await click("Close link");
+      await page.locator(".live-item").filter({ hasText: "Preview" }).getByText("Closed", { exact: true }).waitFor();
+      await page.locator(".live-item").filter({ hasText: "Preview" }).getByRole("button", { name: "Reopen" }).click();
+      await click("All sessions");
       if (process.env.BENCHPORT_FULL_UI === "1") {
         const checks = [];
         const navigate = async (index) => {
@@ -390,7 +481,7 @@ const assert = require("node:assert/strict");
       await go("Monitor");
       await page.locator(".monitor .run-plot.cpu strong").getByText("20.0%").waitFor();
       await page.locator(".monitor .run-plot.ram strong").getByText("20 MiB").waitFor();
-      await page.locator(".monitor select").selectOption("session:s1");
+      await page.locator(".monitor select").selectOption("session:launch-2");
       await page.locator(".monitor .run-plot.cpu strong").getByText("20.0%").waitFor();
       await page.locator(".monitor select").selectOption("group:g1");
       await page
@@ -405,13 +496,58 @@ const assert = require("node:assert/strict");
       await click("Resume sampling");
       await go("Sessions");
       await click("Open session");
-      await click("Return to workspace");
-      await go("Sessions");
-      assert.equal(await btn("Stop session").count(), 1);
-      await click("Stop session");
-      await page.waitForTimeout(450);
+      await page.getByRole("dialog").getByRole("button", { name: "View session" }).click();
+      await click("All sessions");
+      await click("Open session");
+      await click("Open another instance");
+      await page
+        .locator(".live-item")
+        .filter({ hasText: "Local dev" })
+        .getByText(/Shared/)
+        .waitFor();
+      assert.equal((await calls()).filter(([n]) => n === "start_run").length, 2);
+      await stopSession();
+      await btn("View session").waitFor();
+      assert.equal((await calls()).filter(([n]) => n === "stop_run").length, 0);
+      await click("View session");
+      const server = page.locator(".live-item").filter({ hasText: "Local dev" });
+      await server.getByRole("button", { name: "Stop", exact: true }).click();
+      await server.getByText(/Stopped/).waitFor();
+      await server.getByRole("button", { name: "Restart" }).click();
+      await server.getByRole("button", { name: "Stop", exact: true }).waitFor();
+      await page.evaluate(() => {
+        window.failClose = true;
+      });
+      await stopSession();
+      await btn("Dismiss").waitFor();
+      await click("Dismiss");
+      await btn("Close window").waitFor();
+      await page.evaluate(() => {
+        window.failClose = false;
+      });
+      await stopSession();
+      await btn("Create session").waitFor();
       assert.equal(await btn("Stop session").count(), 0);
-      assert.equal(await page.getByText(/Stopped/).count(), 2);
+      const controls = (await calls()).filter(([n]) => n === "control_session_item").map(([, a]) => a);
+      assert.ok(!controls.some((a) => a.action === "close" && a.itemId === "b"));
+      assert.equal(
+        controls.filter((a) => a.launchId === "launch-2" && a.itemId === "d" && a.action === "close").length,
+        2,
+      );
+      assert.equal((await calls()).filter(([n]) => n === "stop_run").length, 3);
+      await page
+        .locator(".session-card li")
+        .filter({ hasText: "QA link" })
+        .getByRole("button", { name: "Open item" })
+        .click();
+      await page.locator(".live-item").filter({ hasText: "QA link" }).getByRole("button", { name: "Detach" }).waitFor();
+      await stopSession();
+      await btn("Create session").waitFor();
+      await page.locator(".live-recent summary").first().click();
+      assert.ok((await page.locator(".live-recent details").count()) >= 3);
+      console.log(
+        "Independent launches, item actions, shared runs, partial stop retry and external-only sessions passed",
+      );
       await page.evaluate(() => (window.fail = false));
       await go("Network");
       await page.getByText("Active grant").waitFor();
@@ -554,6 +690,88 @@ const assert = require("node:assert/strict");
       await click("Add multiple apps");
       await page.getByText(/Added 2 · Skipped 1 · Errors 0/).waitFor();
       assert.equal((await calls()).filter(([name]) => name === "add_project").length, 2);
+      await go("Sessions");
+      const launches = async () =>
+        (await calls()).filter(([name]) => ["start_run", "open_session_item", "prepare_profile"].includes(name)).length;
+      const beforeProfiles = await launches();
+      const profileDialog = page.getByRole("dialog", { name: "New run profile" });
+      const projectChoice = profileDialog.getByRole("combobox", { name: "Project", exact: true });
+      await click("New run profile");
+      await projectChoice.selectOption("0");
+      await profileDialog.getByLabel("Profile name").waitFor();
+      assert.equal(await profileDialog.getByLabel("Executable").inputValue(), "dev");
+      assert.equal(await profileDialog.getByLabel("Working directory").inputValue(), "/dev/Storefront");
+      await profileDialog.getByLabel("Profile name").fill("Storefront dev");
+      await click("Save profile");
+      await page.getByRole("status").filter({ hasText: "Profile saved in the Library" }).waitFor();
+      await go("Library");
+      await page.locator(".library-controls select").selectOption("folder");
+      await page
+        .getByRole("button", { name: /^Storefront/ })
+        .first()
+        .click();
+      await btn("Storefront dev").waitFor();
+      await go("Sessions");
+      await click("Create session");
+      await page.getByLabel("Session name").fill("Code & preview");
+      await page.getByLabel("Session category").fill("development");
+      await page.getByLabel("Item type").selectOption("run_profile");
+      await click("Add item");
+      const row = page.locator(".session-item-fields").first();
+      await row.getByLabel("Item name").fill("Local server");
+      await row.getByRole("combobox").selectOption("new-0");
+      await page.getByLabel("Item type").selectOption("url");
+      await click("Add item");
+      await page.getByLabel("Web URL").fill("http://localhost:5173");
+      await page.getByLabel("Wait for profile").selectOption({ label: "Local server" });
+      const dependency = await page.getByLabel("Wait for profile").inputValue();
+      const createForItem = row.getByRole("button", { name: "New run profile" });
+      await createForItem.click();
+      await projectChoice.selectOption("1");
+      await profileDialog.getByLabel("Profile name").fill("Unsaved");
+      await page.keyboard.press("Escape");
+      await profileDialog.waitFor({ state: "hidden" });
+      assert.equal(await row.getByRole("combobox").inputValue(), "new-0");
+      await createForItem.click();
+      await click("Add folder");
+      await profileDialog.getByLabel("Profile name").waitFor();
+      assert.equal(await profileDialog.getByLabel("Working directory").inputValue(), "/dev/Worker");
+      await profileDialog.getByLabel("Discovered command").selectOption("-1");
+      await profileDialog.getByLabel("Profile name").fill("Worker dev");
+      await profileDialog.getByLabel("Executable").fill("npm");
+      await profileDialog.getByLabel("Arguments, one per line").fill("run\ndev");
+      await profileDialog.getByText("Advanced options").click();
+      await profileDialog.getByLabel("Local port").fill("5173");
+      assert.equal(await btn("Save and link").isDisabled(), true);
+      await profileDialog.getByRole("alert").filter({ hasText: "For readiness checks" }).waitFor();
+      await profileDialog.getByLabel("Process output marker").fill("Local:");
+      await page.evaluate(() => {
+        window.failProfileSave = true;
+      });
+      await click("Save and link");
+      await profileDialog.getByRole("alert").waitFor();
+      assert.equal(await profileDialog.getByLabel("Profile name").inputValue(), "Worker dev");
+      await page.evaluate(() => {
+        window.failProfileSave = false;
+      });
+      await click("Save and link");
+      await profileDialog.waitFor({ state: "hidden" });
+      assert.equal(await row.getByRole("combobox").inputValue(), "new-1");
+      assert.equal(await row.getByLabel("Item name").inputValue(), "Local server");
+      assert.equal(await page.getByLabel("Wait for profile").inputValue(), dependency);
+      assert.equal(await page.getByLabel("Session name").inputValue(), "Code & preview");
+      const profileArgs = (await calls()).filter(([name]) => name === "save_profile").at(-1)[1];
+      assert.equal(profileArgs.command, "npm");
+      assert.deepEqual(profileArgs.args, ["run", "dev"]);
+      assert.equal(profileArgs.readiness.port, 5173);
+      await click("Save session");
+      await page.getByText("Code & preview", { exact: true }).first().waitFor();
+      const session = (await calls()).find(([name]) => name === "save_work_session")[1];
+      assert.equal(session.items.length, 2);
+      assert.equal(session.items[0].value, "new-1");
+      assert.equal(session.items[0].id, session.items[1].waits_for);
+      assert.equal(await launches(), beforeProfiles);
+      console.log("Run profiles, new folders, draft links, cancellation and save retry passed");
       await go("Preferences");
       await click("Lagoon");
       await page.locator(".page .language-picker select").selectOption("pt-BR");
@@ -565,6 +783,16 @@ const assert = require("node:assert/strict");
       await click("Criar sessão");
       await page.getByLabel("Categoria da sessão").fill("Análise de dados");
       await btn("+ conjuntos de dados").waitFor();
+      await page.setViewportSize({ width: 560, height: 700 });
+      await click("Adicionar projeto com comando");
+      const ptProfile = page.getByRole("dialog", { name: "Novo perfil de execução" });
+      await ptProfile.getByRole("combobox", { name: "Projeto", exact: true }).selectOption("1");
+      await ptProfile.getByLabel("Nome do perfil").fill("API local");
+      assert.ok(await ptProfile.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await click("Salvar e vincular");
+      await ptProfile.waitFor({ state: "hidden" });
+      assert.equal(await page.getByLabel("Nome do item").inputValue(), "API local");
+      assert.equal(await row.getByRole("combobox").inputValue(), "new-0");
       assert.deepEqual(errors, []);
       console.log("Batch, app language, palette persistence, new templates and tour completion passed");
     } catch (e) {

@@ -35,7 +35,7 @@ const assert = require("node:assert/strict");
         contentType: contentTypes[path.extname(file)],
       });
     });
-    await page.addInitScript(() => {
+    await page.addInitScript((version) => {
       const calls = (window.benchportCalls = []);
       const runs = new Map();
       const callbacks = new Map();
@@ -71,7 +71,7 @@ const assert = require("node:assert/strict");
               },
               { source: "run:run-2", guest: null, roots: [99], readings: [{ pid: 99, cpu: 7, bytes: 10485760 }] },
             ];
-          if (name === "app_version") return "Benchport 0.2.0";
+          if (name === "app_version") return "Benchport " + version;
           if (name === "session_checks") return {};
           if (name === "list_groups")
             return [
@@ -240,7 +240,7 @@ const assert = require("node:assert/strict");
           throw new Error("Unmocked IPC " + name);
         },
       };
-    });
+    }, require("../package.json").version);
     await page.goto("https://benchport.test/");
     await page.locator(".tour-art pre").waitFor();
     const tour = page.locator(".opening");

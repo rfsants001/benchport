@@ -1,6 +1,6 @@
 {
   "name": "benchport",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Open-source desktop app to catalog, run and privately preview local projects",
   "license": "MIT",
   "type": "module",

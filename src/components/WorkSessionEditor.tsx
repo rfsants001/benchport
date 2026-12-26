@@ -725,24 +725,23 @@ export function WorkSessionEditor({
                 </button>
               )}
               {item.kind === "run_profile" && (
-                <div className="session-item-picker">
-                  <label>
-                    {t("runProfile")}{" "}
-                    <select value={item.value} onChange={(event) => patch(item.id, { value: event.target.value })}>
-                      <option value="">{t("chooseRunProfile")}</option>
-                      {catalog.map(({ project, profile }) => (
-                        <option key={profile.id} value={profile.id}>
-                          {project.name} · {profile.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button type="button" disabled={blocked} onClick={() => setProfileTarget({ itemId: item.id })}>
-                    {t("newRunProfile")}
-                  </button>
-                </div>
+                <label>
+                  {t("runProfile")}{" "}
+                  <select
+                    title={target(item)}
+                    value={item.value}
+                    onChange={(event) => patch(item.id, { value: event.target.value })}
+                  >
+                    <option value="">{t("chooseRunProfile")}</option>
+                    {catalog.map(({ project, profile }) => (
+                      <option key={profile.id} value={profile.id}>
+                        {project.name} · {profile.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
-              <div className="row wrap">
+              <div className="row wrap session-item-actions">
                 <button type="button" disabled={!index} onClick={() => move(index, -1)}>
                   {t("moveUp")}
                 </button>
@@ -765,6 +764,16 @@ export function WorkSessionEditor({
                 >
                   {t("removeItem")}
                 </button>
+                {item.kind === "run_profile" && (
+                  <button
+                    className="session-create-profile"
+                    type="button"
+                    disabled={blocked}
+                    onClick={() => setProfileTarget({ itemId: item.id })}
+                  >
+                    {t("newRunProfile")}
+                  </button>
+                )}
               </div>
             </fieldset>
           ))}

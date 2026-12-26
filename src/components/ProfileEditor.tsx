@@ -52,9 +52,12 @@ export function ProfileEditor({
   const secrets = Object.fromEntries(
     variables.filter((item) => item.secret && item.key).map((item) => [item.key, item.value]),
   );
-  const names = variables.map((item) => item.key);
-  const validVariables =
-    names.every((key) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) && new Set(names).size === names.length;
+  const names = variables.map((item) => item.key).filter(Boolean);
+  const invalidVariable =
+    names.some((key) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) ||
+    new Set(names).size !== names.length ||
+    variables.some((item) => !item.key && !!item.value);
+  const validVariables = !invalidVariable && names.length === variables.length;
   function editVariable(id: string, updates: { key?: string; value?: string; secret?: boolean }) {
     setVariables((items) => items.map((item) => (item.id === id ? { ...item, ...updates } : item)));
   }
@@ -108,7 +111,7 @@ export function ProfileEditor({
       <fieldset className="preparation-editor">
         <legend>{t("environment")}</legend>
         {variables.map((item) => (
-          <div key={item.id} className="row wrap profile">
+          <div key={item.id} className="row wrap profile profile-variable">
             <input
               aria-label={t("variableName")}
               placeholder="PATH"
@@ -117,6 +120,7 @@ export function ProfileEditor({
             />
             <input
               aria-label={t("variableValue")}
+              placeholder={t("variableValue")}
               type={item.secret ? "password" : "text"}
               autoComplete="off"
               value={item.value}
@@ -135,7 +139,7 @@ export function ProfileEditor({
             </button>
           </div>
         ))}
-        {!validVariables && <p role="alert">{t("nativeDuplicateOrInvalidVariableNames")}</p>}
+        {invalidVariable && <p role="alert">{t("nativeDuplicateOrInvalidVariableNames")}</p>}
         <button
           onClick={() =>
             setVariables((items) => [...items, { id: crypto.randomUUID(), key: "", value: "", secret: false }])
@@ -245,11 +249,14 @@ export function ProfileEditor({
         <label>
           {t("discoveredCommand")}
           <select value={preset} onChange={(event) => chooseCommand(Number(event.target.value))}>
-            {choices.map((choice, index) => (
-              <option key={index} value={index}>
-                {choice.label} · {[choice.command, ...choice.args].join(" ")}
-              </option>
-            ))}
+            {choices.map((choice, index) => {
+              const line = [choice.command, ...choice.args].join(" ");
+              return (
+                <option key={index} value={index}>
+                  {choice.label.trim() === line ? line : choice.label + " · " + line}
+                </option>
+              );
+            })}
             <option value={-1}>{t("customCommand")}</option>
           </select>
         </label>
@@ -270,14 +277,18 @@ export function ProfileEditor({
             placeholder="npm"
           />
         </label>
-        <label>
+        <label className="profile-directory">
           {t("workingDirectory") + " "}
-          <input value={workingDirectory} onChange={(event) => setWorkingDirectory(event.target.value)} />
+          <input
+            value={workingDirectory}
+            title={workingDirectory}
+            onChange={(event) => setWorkingDirectory(event.target.value)}
+          />
         </label>
-        <label>
+        <label className="profile-arguments">
           {t("argumentsOnePerLine") + " "}
           <textarea
-            rows={3}
+            rows={onRun ? 3 : 2}
             value={argumentsText}
             onChange={(event) => {
               setArgumentsText(event.target.value);

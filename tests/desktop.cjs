@@ -257,7 +257,11 @@ const assert = require("node:assert/strict");
             return "npm test\n\n✓ checkout calculates taxes\n✓ preserves the cart on refresh\n\n2 passed";
           if (name === "run_readiness") return null;
           if (["list_groups", "list_profiles", "project_groups"].includes(name)) return [];
-          if (name === "detect_commands") return [{ label: "Develop", command: "dev", args: [] }];
+          if (name === "detect_commands")
+            return [
+              { label: "Develop", command: "dev", args: [] },
+              { label: "npm run build", command: "npm", args: ["run", "build"] },
+            ];
           if (name === "start_run") {
             const id = "run-" + (runs.size + 1);
             runs.set(id, { state: "running" });
@@ -700,7 +704,18 @@ const assert = require("node:assert/strict");
       await projectChoice.selectOption("0");
       await profileDialog.getByLabel("Profile name").waitFor();
       assert.equal(await profileDialog.getByLabel("Executable").inputValue(), "dev");
-      assert.equal(await profileDialog.getByLabel("Working directory").inputValue(), "/dev/Storefront");
+      const directory = profileDialog.getByLabel("Working directory");
+      assert.equal(await directory.inputValue(), "/dev/Storefront");
+      assert.deepEqual(await profileDialog.getByLabel("Discovered command").locator("option").allTextContents(), [
+        "Develop · dev",
+        "npm run build",
+        "Custom command",
+      ]);
+      assert.equal(await projectChoice.locator("option:checked").innerText(), "Storefront");
+      const wslPath = String.raw`\\wsl.localhost\Ubuntu\home\developer\dev\storefront`;
+      await directory.fill(wslPath);
+      assert.ok(await directory.evaluate((input) => input.scrollWidth <= input.clientWidth + 1));
+      await directory.fill("/dev/Storefront");
       await profileDialog.getByLabel("Profile name").fill("Storefront dev");
       await click("Save profile");
       await page.getByRole("status").filter({ hasText: "Profile saved in the Library" }).waitFor();
@@ -720,6 +735,11 @@ const assert = require("node:assert/strict");
       const row = page.locator(".session-item-fields").first();
       await row.getByLabel("Item name").fill("Local server");
       await row.getByRole("combobox").selectOption("new-0");
+      const profileWidth = await row.getByRole("combobox").evaluate((el) => el.offsetWidth);
+      const nameWidth = await row.getByLabel("Item name").evaluate((el) => el.offsetWidth);
+      assert.ok(Math.abs(profileWidth - nameWidth) <= 2, "The profile picker should use the entire column");
+      const actionRows = await row.getByRole("button").evaluateAll((buttons) => buttons.map((btn) => btn.offsetTop));
+      assert.equal(new Set(actionRows).size, 1, "Item actions should share a row when space permits");
       await page.getByLabel("Item type").selectOption("url");
       await click("Add item");
       await page.getByLabel("Web URL").fill("http://localhost:5173");
@@ -741,6 +761,20 @@ const assert = require("node:assert/strict");
       await profileDialog.getByLabel("Executable").fill("npm");
       await profileDialog.getByLabel("Arguments, one per line").fill("run\ndev");
       await profileDialog.getByText("Advanced options").click();
+      await click("Add variable");
+      assert.equal(await profileDialog.getByRole("alert").count(), 0);
+      assert.equal(await btn("Save and link").isDisabled(), true);
+      const variable = profileDialog.getByLabel("Variable name");
+      await variable.fill("BAD-NAME");
+      await profileDialog.getByRole("alert").waitFor();
+      await variable.fill("APP_MODE");
+      await profileDialog.getByLabel("Variable value").fill("demo");
+      await click("Add variable");
+      await variable.last().fill("APP_MODE");
+      await profileDialog.getByRole("alert").waitFor();
+      await btn("Remove variable").last().click();
+      assert.equal(await profileDialog.getByRole("alert").count(), 0);
+      assert.equal(await btn("Save and link").isEnabled(), true);
       await profileDialog.getByLabel("Local port").fill("5173");
       assert.equal(await btn("Save and link").isDisabled(), true);
       await profileDialog.getByRole("alert").filter({ hasText: "For readiness checks" }).waitFor();

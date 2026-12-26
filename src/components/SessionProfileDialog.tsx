@@ -21,6 +21,8 @@ export function SessionProfileDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const options = projects.filter((item) => item.origin_kind !== "installed_app");
+  const nameCount = new Map<string, number>();
+  for (const item of options) nameCount.set(item.name, (nameCount.get(item.name) ?? 0) + 1);
   const [projectId, setProjectId] = useState(options.length === 1 ? options[0].id : "");
   const project = options.find((item) => item.id === projectId);
   const [busy, setBusy] = useState(false);
@@ -68,6 +70,7 @@ export function SessionProfileDialog({
             {t("sessionProfileProject")}
             <select
               value={projectId}
+              title={project?.local_ref}
               onChange={(event) => {
                 setError("");
                 setProjectId(event.target.value);
@@ -78,7 +81,8 @@ export function SessionProfileDialog({
               </option>
               {options.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.name} · {item.local_ref}
+                  {item.name}
+                  {nameCount.get(item.name) !== 1 ? " · " + item.local_ref : ""}
                 </option>
               ))}
             </select>
